@@ -28,16 +28,20 @@ export function isDevAuthEnabled(): boolean {
   return Boolean(import.meta.env.DEV) && import.meta.env.VITE_ENABLE_DEV_AUTH === 'true';
 }
 
-export type FrontendAuthMode = 'cognito' | 'development' | 'unconfigured';
+export type FrontendAuthMode = 'cognito' | 'local' | 'development' | 'unconfigured';
 
 export function getAuthMode(): FrontendAuthMode {
   if (isCognitoConfigured()) {
     return 'cognito';
   }
+  const explicitMode = import.meta.env.VITE_AUTH_MODE?.trim().toLowerCase();
+  if (explicitMode === 'local') {
+    return 'local';
+  }
   if (isDevAuthEnabled()) {
     return 'development';
   }
-  return 'unconfigured';
+  return 'local';
 }
 
 export function ensureAmplifyConfigured(): boolean {

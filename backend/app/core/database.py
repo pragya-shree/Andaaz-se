@@ -105,12 +105,20 @@ def init_db(target_engine: Engine | None = None) -> None:
         inspector = inspect(active_engine)
         if "users" in inspector.get_table_names():
             columns = {col["name"] for col in inspector.get_columns("users")}
-            if "cognito_sub" not in columns:
-                with active_engine.begin() as conn:
+            with active_engine.begin() as conn:
+                if "cognito_sub" not in columns:
                     conn.execute(text("ALTER TABLE users ADD COLUMN cognito_sub VARCHAR(128)"))
                     conn.execute(
                         text(
                             "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_cognito_sub ON users (cognito_sub)"
+                        )
+                    )
+                if "password_hash" not in columns:
+                    conn.execute(text("ALTER TABLE users ADD COLUMN password_hash VARCHAR(255)"))
+                if "token_version" not in columns:
+                    conn.execute(
+                        text(
+                            "ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1"
                         )
                     )
 

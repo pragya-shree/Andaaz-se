@@ -20,8 +20,8 @@ All Critical and High-priority code, database-migration, authentication, securit
 ### Implemented in Application Code & Tests
 | Audit ID | Area | Remediation Implemented | Verified By |
 | :--- | :--- | :--- | :--- |
-| **C-1 / C-2** | **PostgreSQL & Alembic** | Added `psycopg[binary]>=3.2.0`, `alembic>=1.14.0`, PostgreSQL URL normalization (`postgres://` / `postgresql://` -> `postgresql+psycopg://`), connection pooling (`pool_pre_ping`), SQLite `WAL` + `busy_timeout`, `alembic.ini`, `alembic/env.py`, and migrations `0001_initial_schema` & `0002_rate_limit_buckets`. Production startup skips `Base.metadata.create_all()`. | Alembic offline PostgreSQL DDL generation + SQLite `upgrade head -> downgrade base -> upgrade head` (`test_alembic_upgrade_and_downgrade_migrations`) |
-| **C-3** | **Cognito Identity & Profile** | Added `cognito-idp:GetUser` attribute resolution when standard Cognito access tokens omit `email`/`name`; never links existing unlinked rows without `email_verified=True`; preserves user-edited `User.name` across logins. | `test_cognito_valid_token_provisions_by_sub_and_caches_jwks` & `test_cognito_missing_claims_resolves_via_get_user_and_guards_unverified_email` |
+| **C-1 / C-2** | **PostgreSQL & Alembic** | Added `psycopg[binary]>=3.2.0`, `alembic>=1.14.0`, PostgreSQL URL normalization (`postgres://` / `postgresql://` -> `postgresql+psycopg://`), connection pooling (`pool_pre_ping`), SQLite `WAL` + `busy_timeout`, `alembic.ini`, `alembic/env.py`, and migrations `0001_initial_schema`, `0002_rate_limit_buckets`, & `0003_local_auth_credentials`. Production startup skips `Base.metadata.create_all()`. | Alembic offline PostgreSQL DDL generation + SQLite `upgrade head -> downgrade base -> upgrade head` (`test_alembic_upgrade_and_downgrade_migrations`) |
+| **C-3** | **Auth (Local JWT + Optional Cognito)** | Added backend-managed email/password registration & login (`argon2-cffi` Argon2id + HS256 JWT + `token_version` revocation via `/api/v1/auth/{register,login,change-password}`), while preserving optional `cognito-idp:GetUser` attribute resolution, `email_verified=True` checks, and `User.name` preservation. | `test_local_auth.py` (6 tests), `test_cognito_auth.py` (4 tests), `localAuth.test.tsx` (Vitest) |
 | **C-4** | **Rate Limiting & Quotas** | Added configurable sliding-window memory & multi-worker database rate limiters (`RateLimitBucket`, HTTP `429` + `Retry-After`) and daily per-user Bedrock/Transcribe quotas applied as FastAPI dependencies *before* AWS service instantiation. | `test_rate_limiting_returns_429_and_resets_across_database_backend` |
 | **C-5** | **Invitation Onboarding UI** | Standardized shareable invitation URLs to `/join?family=<id>&token=<token>`, preserved `/join?...` redirect through `LoginPage`, built `JoinFamilyPage.tsx` using `validateInvitation`/`validateInvitationBySecret` and `acceptInvitation`/`acceptInvitationBySecret`, and handled `PENDING` owner-approval wait/refresh and `REVOKED`/`EXPIRED`/exhausted states. | `JoinFamilyPage.test.tsx` (Vitest) |
 | **H-1 / H-5** | **Production Config & Security** | Set `DEBUG=false`, `TRANSCRIBE_ENABLED=false`, and `BEDROCK_ENABLED=false` by default; disabled `/docs`, `/redoc`, and `/openapi.json` outside development; restricted CORS methods/headers; enforced `validate_production_settings()` fail-fast checks; added `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Cache-Control`, `HSTS` (prod), JSON body size limits (`413`), and `/api/v1/health/ready` DB probe. | `test_production_config_validation_and_hardened_startup`, `test_readiness_endpoint_reports_database_state` |
@@ -61,28 +61,35 @@ All Critical and High-priority code, database-migration, authentication, securit
 - `EXPOSE_API_DOCS=false`
 - `DATABASE_URL=postgresql+psycopg://<user>:<password>@<host>:5432/<dbname>?sslmode=require`
 - `CORS_ORIGINS=["https://<your-frontend-domain>"]`
+- `JWT_SECRET_KEY=<random-secret-at-least-32-chars>` (generate with `python -c "import secrets; print(secrets.token_urlsafe(48))"`)
+- `JWT_ALGORITHM=HS256`
+- `JWT_ACCESS_TOKEN_EXPIRE_MINUTES=60`
+- `JWT_ISSUER=andaaz-se-api`
+- `JWT_AUDIENCE=andaaz-se-client`
 - `RATE_LIMIT_ENABLED=true`
 - `RATE_LIMIT_BACKEND=database` (shared across workers without paid Redis)
 - `RATE_LIMIT_BEDROCK_PER_MINUTE=10`
 - `RATE_LIMIT_TRANSCRIBE_PER_MINUTE=5`
 - `RATE_LIMIT_UPLOAD_PER_MINUTE=20`
 - `RATE_LIMIT_INVITATION_PER_MINUTE=15`
+- `RATE_LIMIT_AUTH_PER_MINUTE=30`
 - `BEDROCK_DAILY_QUOTA_PER_USER=100`
 - `TRANSCRIBE_DAILY_QUOTA_PER_USER=25`
-- `AWS_REGION=<region>`
-- `COGNITO_USER_POOL_ID=<pool-id>`
-- `COGNITO_APP_CLIENT_ID=<client-id>`
-- `S3_AUDIO_BUCKET=<private-bucket>` (enable Stage B)
+- `AWS_REGION=us-east-1`
+- `COGNITO_USER_POOL_ID=` (optional; leave blank when using backend-managed email/password JWT auth)
+- `COGNITO_APP_CLIENT_ID=` (optional; leave blank when using backend-managed email/password JWT auth)
+- `S3_AUDIO_BUCKET=` (optional; leave blank until S3 is provisioned)
 - `PENDING_AUDIO_CLEANUP_HOURS=24`
-- `TRANSCRIBE_ENABLED=false` (set `true` only in Stage C after AWS Budget alarms)
-- `BEDROCK_ENABLED=false` & `BEDROCK_MODEL_ID=` (set only in Stage C after AWS Budget alarms)
+- `TRANSCRIBE_ENABLED=false` (set `true` only after AWS Budget alarms)
+- `BEDROCK_ENABLED=false` & `BEDROCK_MODEL_ID=` (set only after AWS Budget alarms)
 
 ### Frontend (Build-Time Vite Variables)
 - `VITE_API_BASE_URL=https://<your-backend-domain>/api/v1`
 - `VITE_ENABLE_DEV_AUTH=false`
-- `VITE_AWS_REGION=<region>`
-- `VITE_COGNITO_USER_POOL_ID=<pool-id>`
-- `VITE_COGNITO_USER_POOL_CLIENT_ID=<client-id>`
+- `VITE_AUTH_MODE=local`
+- `VITE_AWS_REGION=us-east-1`
+- `VITE_COGNITO_USER_POOL_ID=` (optional; leave blank for backend email/password JWT login)
+- `VITE_COGNITO_USER_POOL_CLIENT_ID=` (optional; leave blank for backend email/password JWT login)
 
 ---
 
@@ -106,8 +113,7 @@ All Critical and High-priority code, database-migration, authentication, securit
 ## 6. Step-by-Step Deployment Plan (Staged)
 
 1. Provision managed **Neon PostgreSQL** and obtain the `postgresql://...` connection string (do not commit credentials).
-2. Deploy **Backend Staging** on **Render** (`Root Directory: backend`, `APP_ENV=staging`, `PYTHON_VERSION=3.12.8`, `DEBUG=false`, `ENABLE_DEV_AUTH=false`, `DATABASE_URL=<neon-url>`, `CORS_ORIGINS=["https://<your-pages-project>.pages.dev"]`, `RATE_LIMIT_ENABLED=true`, `RATE_LIMIT_BACKEND=database`, `TRANSCRIBE_ENABLED=false`, `BEDROCK_ENABLED=false`, `AWS_REGION=us-east-1`). Verify `GET /api/v1/health/ready` returns `200 {"status": "ready", "database": "connected"}` and live PostgreSQL migrations succeed.
-3. Deploy **Frontend** on **Cloudflare Pages** (`Root directory: frontend`, `Build command: npm run build`, `Build output directory: dist`, `VITE_API_BASE_URL=https://<your-render-service>.onrender.com/api/v1`, `VITE_ENABLE_DEV_AUTH=false`, `VITE_AWS_REGION=us-east-1`). Without Cognito variables configured, the login UI safely shows `Authentication Configuration Required` rather than dev auth.
-4. Provision **Amazon Cognito User Pool** (email-only, self-signup, no client secret) + **AWS Billing Alarms** ($1 / $5 / $10 thresholds), then switch Render backend to `APP_ENV=production` with Cognito vars and redeploy Cloudflare Pages with `VITE_COGNITO_*` vars.
-5. Provision private **S3 bucket** + CORS + least-privilege IAM, then set `S3_AUDIO_BUCKET`.
-6. After explicit cost sign-off, enable `TRANSCRIBE_ENABLED=true` and `BEDROCK_ENABLED=true` + `BEDROCK_MODEL_ID`, verifying `?async_job=true` extraction and Ask Dadi quotas.
+2. Deploy **Backend** on **Render** (`Root Directory: backend`, `APP_ENV=production`, `PYTHON_VERSION=3.12.8`, `DEBUG=false`, `ENABLE_DEV_AUTH=false`, `DATABASE_URL=<neon-url>`, `JWT_SECRET_KEY=<32+-char-random-secret>`, `CORS_ORIGINS=["https://<your-pages-project>.pages.dev"]`, `RATE_LIMIT_ENABLED=true`, `RATE_LIMIT_BACKEND=database`, `TRANSCRIBE_ENABLED=false`, `BEDROCK_ENABLED=false`, `AWS_REGION=us-east-1`). Verify `GET /api/v1/health/ready` returns `200 {"status": "ready", "database": "connected"}` and live PostgreSQL migrations (`0001`–`0003`) succeed.
+3. Deploy **Frontend** on **Cloudflare Pages** (`Root directory: frontend`, `Build command: npm run build`, `Build output directory: dist`, `VITE_API_BASE_URL=https://<your-render-service>.onrender.com/api/v1`, `VITE_ENABLE_DEV_AUTH=false`, `VITE_AUTH_MODE=local`). Users can immediately register and sign in with email & password without any AWS account or billing setup.
+4. *(Optional future AWS stage)* Provision **Amazon Cognito User Pool** / **S3 bucket** + **AWS Billing Alarms** ($1 / $5 / $10 thresholds) if migrating auth or enabling audio uploads later.
+5. *(Optional future AWS stage)* After explicit cost sign-off, enable `TRANSCRIBE_ENABLED=true` and `BEDROCK_ENABLED=true` + `BEDROCK_MODEL_ID`, verifying `?async_job=true` extraction and Ask Dadi quotas.

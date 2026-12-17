@@ -14,6 +14,12 @@ from app.schemas.assistant import (
     AskDadiResponse,
     AskDadiSourceExcerpt,
 )
+from app.schemas.auth import (
+    AuthTokenResponse,
+    ChangePasswordRequest,
+    LoginRequest,
+    RegisterRequest,
+)
 from app.schemas.audio import (
     AudioConfirmRequest,
     AudioPlaybackUrlResponse,
@@ -63,6 +69,8 @@ __all__ = [
     "AudioRecordingResponse",
     "AudioUploadUrlRequest",
     "AudioUploadUrlResponse",
+    "AuthTokenResponse",
+    "ChangePasswordRequest",
     "FamilyCreate",
     "FamilyCreateRequest",
     "FamilyMemberDetailResponse",
@@ -82,6 +90,7 @@ __all__ = [
     "InvitationResponse",
     "InvitationValidateRequest",
     "InvitationValidateResponse",
+    "LoginRequest",
     "RecipeCreate",
     "RecipeCreateRequest",
     "RecipeInstructionCreate",
@@ -93,6 +102,7 @@ __all__ = [
     "RecipeTransitionRequest",
     "RecipeUpdate",
     "RecipeUpdateRequest",
+    "RegisterRequest",
     "UserCreate",
     "UserResponse",
     "UserUpdate",

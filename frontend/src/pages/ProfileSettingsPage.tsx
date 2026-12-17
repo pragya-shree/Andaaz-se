@@ -4,6 +4,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Info,
+  KeyRound,
   Loader2,
   LogOut,
   Save,
@@ -14,7 +15,7 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { useApiHealth } from '@/hooks/useApiHealth';
 import { getInitials } from '@/services/askDadiHelpers';
-import { signOutSession } from '@/services/authSession';
+import { changeLocalPassword, signOutSession } from '@/services/authSession';
 import { withDevSession } from '@/services/devAuth';
 import {
   getMyMembership,
@@ -79,6 +80,14 @@ export function ProfileSettingsPage() {
 
   const [prefs, setPrefs] = useState<LocalUiPreferences>(() => loadLocalPreferences());
   const [prefsFeedback, setPrefsFeedback] = useState<string | null>(null);
+
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [changingPassword, setChangingPassword] = useState(false);
+  const [passwordFeedback, setPasswordFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   const loadProfile = useCallback(async () => {
     setLoadingProfile(true);
@@ -190,6 +199,49 @@ export function ProfileSettingsPage() {
     );
   };
 
+  const handleChangePassword = async (event: FormEvent) => {
+    event.preventDefault();
+    setPasswordFeedback(null);
+
+    if (!currentPassword) {
+      setPasswordFeedback({
+        type: 'error',
+        message: 'Please enter your current password.',
+      });
+      return;
+    }
+
+    if (newPassword.length < 8) {
+      setPasswordFeedback({
+        type: 'error',
+        message: 'New password must be at least 8 characters.',
+      });
+      return;
+    }
+
+    setChangingPassword(true);
+    try {
+      await changeLocalPassword({
+        current_password: currentPassword,
+        new_password: newPassword,
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setPasswordFeedback({
+        type: 'success',
+        message: 'Password updated and your session token has been refreshed.',
+      });
+    } catch (err: unknown) {
+      setPasswordFeedback({
+        type: 'error',
+        message:
+          err instanceof Error ? err.message : 'Unable to update your password.',
+      });
+    } finally {
+      setChangingPassword(false);
+    }
+  };
+
   const handleSignOut = () => {
     void signOutSession().finally(() => {
       setUser(null);
@@ -220,7 +272,11 @@ export function ProfileSettingsPage() {
         <Info className="mt-0.5 h-4 w-4 shrink-0 text-terracotta" />
         <p className="leading-relaxed">
           <span className="font-semibold">
-            {authModeLabel === 'cognito' ? 'Amazon Cognito Session:' : 'Local Dev Session:'}
+            {authModeLabel === 'cognito'
+              ? 'Amazon Cognito Session:'
+              : authModeLabel === 'local'
+                ? 'Email & Password Session:'
+                : 'Local Dev Session:'}
           </span>{' '}
           Your display name and preferred language are loaded from and saved to the FastAPI backend.
           Email address and membership roles remain protected.
@@ -375,6 +431,89 @@ export function ProfileSettingsPage() {
                 </div>
               </Card>
             </form>
+
+            {authModeLabel === 'local' ? (
+              <form onSubmit={(e) => void handleChangePassword(e)} noValidate>
+                <Card className="space-y-4">
+                  <div className="flex items-center gap-2.5">
+                    <KeyRound className="h-4 w-4 text-terracotta" />
+                    <h3 className="font-serif text-xl font-semibold text-espresso">
+                      Change Password
+                    </h3>
+                  </div>
+
+                  {passwordFeedback ? (
+                    <div
+                      role={passwordFeedback.type === 'error' ? 'alert' : 'status'}
+                      className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs sm:text-sm ${
+                        passwordFeedback.type === 'error'
+                          ? 'border-terracotta/40 bg-terracotta/10 text-terracotta-dark'
+                          : 'border-sage/40 bg-sage-light text-espresso'
+                      }`}
+                    >
+                      {passwordFeedback.type === 'error' ? (
+                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                      ) : (
+                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-sage" />
+                      )}
+                      <span>{passwordFeedback.message}</span>
+                    </div>
+                  ) : null}
+
+                  <div>
+                    <label
+                      htmlFor="current-password"
+                      className="block text-sm font-medium text-espresso"
+                    >
+                      Current password
+                    </label>
+                    <input
+                      id="current-password"
+                      type="password"
+                      autoComplete="current-password"
+                      value={currentPassword}
+                      onChange={(e) => {
+                        setCurrentPassword(e.target.value);
+                        setPasswordFeedback(null);
+                      }}
+                      className="mt-1.5 w-full rounded-xl border border-sand/60 bg-ivory/60 px-3.5 py-2.5 text-sm text-ink focus:border-terracotta focus:outline-none focus:ring-2 focus:ring-terracotta/20"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="new-password"
+                      className="block text-sm font-medium text-espresso"
+                    >
+                      New password
+                    </label>
+                    <input
+                      id="new-password"
+                      type="password"
+                      autoComplete="new-password"
+                      value={newPassword}
+                      onChange={(e) => {
+                        setNewPassword(e.target.value);
+                        setPasswordFeedback(null);
+                      }}
+                      placeholder="At least 8 characters"
+                      className="mt-1.5 w-full rounded-xl border border-sand/60 bg-ivory/60 px-3.5 py-2.5 text-sm text-ink focus:border-terracotta focus:outline-none focus:ring-2 focus:ring-terracotta/20"
+                    />
+                  </div>
+
+                  <div className="flex justify-end pt-1">
+                    <Button type="submit" variant="outline" disabled={changingPassword}>
+                      {changingPassword ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <KeyRound className="h-4 w-4" />
+                      )}
+                      {changingPassword ? 'Updating...' : 'Update Password'}
+                    </Button>
+                  </div>
+                </Card>
+              </form>
+            ) : null}
 
             <form onSubmit={handleSaveLocalPreferences}>
               <Card className="space-y-4">

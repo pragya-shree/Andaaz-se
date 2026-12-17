@@ -79,6 +79,31 @@ export interface AuthMeResponse {
   auth_mode: string;
 }
 
+export interface AuthTokenResponse {
+  access_token: string;
+  token_type: string;
+  expires_in: number;
+  auth_mode: string;
+  user: ApiUser;
+}
+
+export interface LocalRegisterPayload {
+  name: string;
+  email: string;
+  password: string;
+  preferred_language?: string;
+}
+
+export interface LocalLoginPayload {
+  email: string;
+  password: string;
+}
+
+export interface ChangePasswordPayload {
+  current_password: string;
+  new_password: string;
+}
+
 export interface ApiUserUpdatePayload {
   name?: string;
   preferred_language?: string;

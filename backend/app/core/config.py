@@ -20,6 +20,13 @@ class Settings(BaseSettings):
     ]
     max_request_body_bytes: int = 1_048_576  # 1 MiB for JSON API payloads
 
+    # Local email/password JWT authentication (production-ready without AWS Cognito)
+    jwt_secret_key: str | None = None
+    jwt_algorithm: str = "HS256"
+    jwt_access_token_expire_minutes: int = 60
+    jwt_issuer: str = "andaaz-se-api"
+    jwt_audience: str = "andaaz-se-client"
+
     # AWS Cognito & cloud integration configuration (cost-sensitive AI services default OFF)
     aws_region: str = "us-east-1"
     cognito_user_pool_id: str | None = None
@@ -90,6 +97,11 @@ class Settings(BaseSettings):
         return self.is_development
 
     @property
+    def local_jwt_enabled(self) -> bool:
+        """Return True when a non-empty local JWT signing secret is configured."""
+        return bool(self.jwt_secret_key and self.jwt_secret_key.strip())
+
+    @property
     def cognito_enabled(self) -> bool:
         """Return True when Amazon Cognito User Pool and App Client ID are configured."""
         return bool(
@@ -134,7 +146,22 @@ class Settings(BaseSettings):
             return "s3-configured"
         if self.cognito_user_pool_id or self.s3_audio_bucket:
             return "aws-configured-pending-integration"
+        if self.local_jwt_enabled:
+            return "local-jwt-auth"
         return "local-foundation"
+
+
+_WEAK_JWT_SECRETS = frozenset(
+    {
+        "changeme",
+        "change-me",
+        "secret",
+        "dev-secret",
+        "jwt-secret",
+        "your-secret-key",
+        "replace-with-a-random-secret-key-at-least-32-chars",
+    }
+)
 
 
 def validate_production_settings(settings: Settings) -> None:
@@ -151,9 +178,20 @@ def validate_production_settings(settings: Settings) -> None:
         errors.append(
             f"SQLite DATABASE_URL is not permitted when APP_ENV={settings.app_env}; use PostgreSQL."
         )
-    if settings.is_production and not settings.cognito_enabled:
+    if settings.jwt_algorithm.strip().upper() != "HS256":
+        errors.append("JWT_ALGORITHM must be HS256 for local JWT authentication.")
+    if settings.jwt_access_token_expire_minutes < 1:
+        errors.append("JWT_ACCESS_TOKEN_EXPIRE_MINUTES must be at least 1.")
+    if settings.local_jwt_enabled:
+        cleaned_secret = (settings.jwt_secret_key or "").strip()
+        if len(cleaned_secret) < 32 or cleaned_secret.lower() in _WEAK_JWT_SECRETS:
+            errors.append(
+                "JWT_SECRET_KEY must be a strong secret of at least 32 characters."
+            )
+    if settings.is_production and not (settings.local_jwt_enabled or settings.cognito_enabled):
         errors.append(
-            "COGNITO_USER_POOL_ID and COGNITO_APP_CLIENT_ID must be configured in production."
+            "Configure JWT_SECRET_KEY (at least 32 characters) or Cognito "
+            "(COGNITO_USER_POOL_ID and COGNITO_APP_CLIENT_ID) in production."
         )
     if not settings.cors_origins:
         errors.append(

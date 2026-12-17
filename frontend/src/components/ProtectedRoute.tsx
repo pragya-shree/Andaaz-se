@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { getAuthMode } from '@/services/cognitoConfig';
-import { restoreAuthSession } from '@/services/authSession';
+import { hasActiveLocalSession, restoreAuthSession } from '@/services/authSession';
 import { hasActiveDevSession } from '@/services/devAuth';
 
 export function ProtectedRoute() {
@@ -10,13 +10,23 @@ export function ProtectedRoute() {
   const mode = getAuthMode();
 
   const [checking, setChecking] = useState<boolean>(() => mode === 'cognito');
-  const [authenticated, setAuthenticated] = useState<boolean>(() =>
-    mode === 'development' ? hasActiveDevSession() : false
-  );
+  const [authenticated, setAuthenticated] = useState<boolean>(() => {
+    if (mode === 'local') {
+      return hasActiveLocalSession();
+    }
+    if (mode === 'development') {
+      return hasActiveDevSession();
+    }
+    return false;
+  });
 
   useEffect(() => {
     if (mode !== 'cognito') {
-      setAuthenticated(mode === 'development' ? hasActiveDevSession() : false);
+      if (mode === 'local') {
+        setAuthenticated(hasActiveLocalSession());
+      } else {
+        setAuthenticated(mode === 'development' ? hasActiveDevSession() : false);
+      }
       setChecking(false);
       return;
     }

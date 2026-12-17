@@ -111,6 +111,12 @@
   - **Recipe/Audio/S3 Integrity & Async Bedrock:** Blocked client overwrites of `audio_reference`/`original_transcript` in `RecipeUpdateRequest`, implemented reference-safe S3 object cleanup on recipe/audio deletion + `DELETE /api/v1/audio/{audio_id}` + `POST /api/v1/audio/cleanup-pending`, and added `?async_job=true` (`202 Accepted`) background Bedrock extraction (`backend/app/modules/ai/service.py`).
   - **Frontend Build Optimization:** Added `manualChunks` in `frontend/vite.config.ts` (`index` chunk ~377 KB, 0 chunk-size warnings) and SPA rewrite `frontend/public/_redirects`.
 
+- **Backend-Managed Email/Password JWT Authentication (Cognito Postponed):**
+  - Added `argon2-cffi` password hashing (`backend/app/modules/auth/password.py`), HS256 JWT issuance/verification (`backend/app/modules/auth/jwt.py`), and `User.password_hash` + `User.token_version` (`backend/alembic/versions/0003_local_auth_credentials.py` + SQLite `init_db()` upgrade).
+  - Added rate-limited `POST /api/v1/auth/register`, `POST /api/v1/auth/login`, and `POST /api/v1/auth/change-password` (`backend/app/modules/auth/router.py`, `backend/app/schemas/auth.py`), and updated `get_current_user` (`backend/app/modules/auth/dependencies.py`) to verify local HS256 JWTs alongside optional Cognito RS256 and dev-only auth.
+  - Updated `validate_production_settings()` (`backend/app/core/config.py`) so `JWT_SECRET_KEY` (at least 32 non-placeholder characters) satisfies `APP_ENV=production` without requiring Cognito, while keeping AWS S3, Transcribe, and Bedrock optional/disabled.
+  - Updated frontend auth mode & session layer (`cognitoConfig.ts`, `authSession.ts`, `devAuth.ts`, `api.ts`, `ProtectedRoute.tsx`, `LoginPage.tsx`, `ProfileSettingsPage.tsx`) for `'local'` email/password registration, sign-in, password change, and token expiry/401 handling, verified by `backend/tests/test_local_auth.py` and `frontend/src/services/localAuth.test.tsx`.
+
 ## Files Created or Modified
 
 - `.gitignore`

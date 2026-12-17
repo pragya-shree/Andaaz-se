@@ -1,4 +1,5 @@
-import { getSessionAuthHeaders } from '@/services/authSession';
+import { clearLocalSession, getSessionAuthHeaders } from '@/services/authSession';
+import { getAuthMode } from '@/services/cognitoConfig';
 
 const DEFAULT_API_BASE_URL = 'http://localhost:8000/api/v1';
 
@@ -114,6 +115,9 @@ export async function apiRequest<T>(
   const parsed = await parseJsonSafe(response);
 
   if (!response.ok) {
+    if (response.status === 401 && options.includeAuth !== false && getAuthMode() === 'local') {
+      clearLocalSession();
+    }
     const detail = extractErrorDetail(parsed, response.status);
     throw new ApiError(detail, response.status, detail);
   }

@@ -8,7 +8,8 @@
 
 import { ApiFamily, ApiUser, DevBootstrapResponse } from '@/types/api';
 import { ApiError, apiClient } from '@/services/api';
-import { isCognitoConfigured, isDevAuthEnabled } from '@/services/cognitoConfig';
+import { clearLocalSession } from '@/services/authSession';
+import { getAuthMode, isDevAuthEnabled } from '@/services/cognitoConfig';
 
 const DEV_USER_STORAGE_KEY = 'andaaz_se_dev_user_id';
 const DEV_SESSION_CACHE_KEY = 'andaaz_se_dev_session';
@@ -152,7 +153,8 @@ export async function bootstrapDevSession(
 export async function withDevSession<T>(
   action: (session: { user: ApiUser; families: ApiFamily[] }) => Promise<T>
 ): Promise<T> {
-  if (isCognitoConfigured()) {
+  const mode = getAuthMode();
+  if (mode === 'cognito' || mode === 'local') {
     try {
       const [me, families] = await Promise.all([
         apiClient.get<{ user: ApiUser; auth_mode: string }>('/auth/me'),
@@ -162,8 +164,11 @@ export async function withDevSession<T>(
     } catch (err: unknown) {
       if (err instanceof ApiError && err.status === 401) {
         clearDevSession();
+        clearLocalSession();
         throw new ApiError(
-          'Your Cognito session has expired or is invalid. Please sign in again.',
+          mode === 'cognito'
+            ? 'Your Cognito session has expired or is invalid. Please sign in again.'
+            : 'Your session has expired or is invalid. Please sign in again.',
           401,
           err.detail
         );

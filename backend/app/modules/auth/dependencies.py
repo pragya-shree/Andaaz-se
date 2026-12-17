@@ -2,6 +2,8 @@
 
 from fastapi import Depends, HTTPException, Security, status
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
+import jwt
+from jwt import InvalidTokenError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
@@ -12,6 +14,7 @@ from app.modules.auth.cognito import (
     CognitoJwtVerifier,
     upsert_cognito_user,
 )
+from app.modules.auth.jwt import LocalJwtError, verify_local_access_token
 from app.repositories.sqlalchemy_repos import SQLAlchemyUserRepository
 
 dev_user_header = APIKeyHeader(
@@ -52,22 +55,45 @@ def get_current_user(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> User:
-    """Resolve the authenticated user via Cognito JWT or explicit development auth."""
-    # 1. Cognito Bearer JWT path (non-dev bearer tokens never fall back to dev auth)
+    """Resolve the authenticated user via local JWT, optional Cognito JWT, or gated dev auth."""
+    # 1. Bearer JWT path (non-dev bearer tokens never fall back to dev auth)
     if bearer_creds is not None and not bearer_creds.credentials.startswith("dev:"):
-        if not settings.cognito_enabled:
-            raise _unauthorized("Cognito authentication is not configured on this server.")
+        token = bearer_creds.credentials
         try:
-            verifier = CognitoJwtVerifier(settings)
-            claims = verifier.verify_access_token(bearer_creds.credentials)
-            return upsert_cognito_user(
-                db,
-                claims,
-                access_token=bearer_creds.credentials,
-                settings=settings,
-            )
-        except CognitoAuthError as exc:
-            raise _unauthorized(str(exc)) from exc
+            header = jwt.get_unverified_header(token)
+        except InvalidTokenError as exc:
+            raise _unauthorized("Malformed JWT header.") from exc
+
+        alg = header.get("alg")
+        if alg == "RS256":
+            if not settings.cognito_enabled:
+                raise _unauthorized("Cognito authentication is not configured on this server.")
+            try:
+                verifier = CognitoJwtVerifier(settings)
+                claims = verifier.verify_access_token(token)
+                return upsert_cognito_user(
+                    db,
+                    claims,
+                    access_token=token,
+                    settings=settings,
+                )
+            except CognitoAuthError as exc:
+                raise _unauthorized(str(exc)) from exc
+
+        if alg == "HS256":
+            if not settings.local_jwt_enabled:
+                raise _unauthorized("Local JWT authentication is not configured on this server.")
+            try:
+                local_claims = verify_local_access_token(token, settings)
+            except LocalJwtError as exc:
+                raise _unauthorized(str(exc)) from exc
+
+            user = SQLAlchemyUserRepository(db).get_by_id(local_claims.sub)
+            if user is None or user.token_version != local_claims.token_version:
+                raise _unauthorized("Access token is no longer valid.")
+            return user
+
+        raise _unauthorized("Unsupported or missing JWT signing algorithm.")
 
     # 2. Development-only authentication path (strictly gated)
     if settings.dev_auth_allowed:
