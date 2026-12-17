@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+frontend/dist/
+.venv/
+backend/.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Environment variables
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+
+# Editor & OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+*.db
+*.sqlite
+*.sqlite3
+
+# SQLite temporary files
+*.db-*
+
+# TypeScript build cache
+*.tsbuildinfo
