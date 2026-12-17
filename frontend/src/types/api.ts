@@ -1,0 +1,349 @@
+import { FamilyRole, IngredientCertainty, RecipeStatus } from '@/types';
+
+export type InvitationStatus =
+  | 'PENDING'
+  | 'APPROVED'
+  | 'ACCEPTED'
+  | 'REVOKED'
+  | 'EXPIRED';
+
+export interface ApiUser {
+  user_id: string;
+  name: string;
+  email: string;
+  preferred_language: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ApiFamily {
+  family_id: string;
+  family_name: string;
+  require_owner_approval: boolean;
+  owner_id: string;
+  created_at: string;
+}
+
+export interface ApiFamilyMembership {
+  membership_id: string;
+  family_id: string;
+  user_id: string;
+  role: FamilyRole;
+  relation: string | null;
+  joined_at: string;
+}
+
+export interface ApiFamilyMemberDetail extends ApiFamilyMembership {
+  user_name: string;
+  user_email: string;
+}
+
+export interface ApiInvitation {
+  invitation_id: string;
+  family_id: string;
+  expires_at: string;
+  max_uses: number;
+  uses_count: number;
+  status: InvitationStatus;
+  created_by: string;
+  created_at: string;
+}
+
+export interface ApiInvitationCreated extends ApiInvitation {
+  invitation_code: string;
+  invitation_token: string;
+}
+
+export interface ApiInvitationValidateResponse {
+  valid: boolean;
+  can_accept: boolean;
+  invitation_id: string | null;
+  family_id: string;
+  family_name: string | null;
+  status: InvitationStatus | null;
+  requires_owner_approval: boolean;
+  expires_at: string | null;
+  remaining_uses: number;
+  reason: string | null;
+}
+
+export interface DevBootstrapResponse {
+  user: ApiUser;
+  families: ApiFamily[];
+  auth_mode: string;
+  dev_auth_header: string;
+}
+
+export interface AuthMeResponse {
+  user: ApiUser;
+  auth_mode: string;
+}
+
+export interface ApiUserUpdatePayload {
+  name?: string;
+  preferred_language?: string;
+}
+
+export type AudioUploadStatus = 'PENDING' | 'CONFIRMED' | 'FAILED';
+
+export interface AudioUploadUrlRequest {
+  family_id: string;
+  recipe_id?: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+}
+
+export interface AudioUploadUrlResponse {
+  audio_id: string;
+  upload_url: string;
+  method: string;
+  required_headers: Record<string, string>;
+  expires_in_seconds: number;
+  status: AudioUploadStatus;
+}
+
+export interface AudioConfirmRequest {
+  audio_id: string;
+  recipe_id?: string;
+}
+
+export interface AudioRecordingResponse {
+  audio_id: string;
+  family_id: string;
+  uploader_id: string;
+  recipe_id: string | null;
+  original_filename: string;
+  content_type: string;
+  declared_size_bytes: number;
+  verified_size_bytes: number | null;
+  status: AudioUploadStatus;
+  created_at: string;
+  confirmed_at: string | null;
+}
+
+export interface AudioPlaybackUrlResponse {
+  audio_id: string;
+  playback_url: string;
+  expires_in_seconds: number;
+  content_type: string;
+}
+
+export type TranscriptionStatus = 'PENDING' | 'IN_PROGRESS' | 'COMPLETED' | 'FAILED';
+
+export type TranscribeLanguageCode = 'hi-IN' | 'en-IN' | 'en-US' | 'en-GB';
+
+export interface AudioTranscribeRequest {
+  language_code: TranscribeLanguageCode;
+}
+
+export interface TranscriptionJobResponse {
+  job_id: string;
+  audio_id: string;
+  recipe_id: string | null;
+  status: TranscriptionStatus;
+  language_code: string;
+  detected_language: string | null;
+  transcript_text: string | null;
+  error_message: string | null;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+  updated_at: string;
+}
+
+export interface AskDadiHistoryMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface AskDadiRequest {
+  question: string;
+  conversation_history: AskDadiHistoryMessage[];
+}
+
+export interface AskDadiRecipeRef {
+  recipe_id: string;
+  family_id: string;
+  title: string;
+  category: string | null;
+  preparation_time: string | null;
+  contributor_name: string | null;
+  original_language: string;
+  status: RecipeStatus;
+}
+
+export interface AskDadiSourceExcerpt {
+  recipe_id: string;
+  recipe_title: string | null;
+  excerpt: string;
+}
+
+export interface AskDadiResponse {
+  answer: string;
+  grounded: boolean;
+  fallback_used: boolean;
+  referenced_recipes: AskDadiRecipeRef[];
+  source_excerpts: AskDadiSourceExcerpt[];
+  model_id: string | null;
+}
+
+export type ExtractionStatus = 'PENDING' | 'IN_PROGRESS' | 'COMPLETED' | 'FAILED';
+
+export interface ExtractedIngredient {
+  name: string;
+  quantity: string | null;
+  original_phrase: string;
+  certainty: IngredientCertainty;
+}
+
+export interface ExtractedInstruction {
+  step_number: number;
+  instruction: string;
+}
+
+export interface ExtractedRecipePayload {
+  title: string;
+  description: string | null;
+  family_story: string | null;
+  category: string | null;
+  preparation_time: string | null;
+  cooking_time: string | null;
+  servings: number | null;
+  ingredients: ExtractedIngredient[];
+  instructions: ExtractedInstruction[];
+  cooking_tips: string[];
+}
+
+export interface RecipeExtractionJobResponse {
+  extraction_id: string;
+  audio_id: string;
+  transcription_job_id: string;
+  recipe_id: string | null;
+  model_id: string;
+  status: ExtractionStatus;
+  structured_recipe: ExtractedRecipePayload | null;
+  requires_human_review: boolean;
+  error_message: string | null;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+  updated_at: string;
+}
+
+export interface AskDadiHistoryMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface AskDadiRequest {
+  question: string;
+  conversation_history: AskDadiHistoryMessage[];
+}
+
+export interface AskDadiRecipeRef {
+  recipe_id: string;
+  family_id: string;
+  title: string;
+  category: string | null;
+  preparation_time: string | null;
+  contributor_name: string | null;
+  original_language: string;
+  status: RecipeStatus;
+}
+
+export interface AskDadiSourceExcerpt {
+  recipe_id: string;
+  recipe_title: string | null;
+  excerpt: string;
+}
+
+export interface AskDadiResponse {
+  answer: string;
+  grounded: boolean;
+  fallback_used: boolean;
+  referenced_recipes: AskDadiRecipeRef[];
+  source_excerpts: AskDadiSourceExcerpt[];
+  model_id: string | null;
+}
+
+export interface ApiIngredientInput {
+  name: string;
+  quantity: string;
+  original_phrase: string;
+  certainty: IngredientCertainty;
+  display_order: number;
+}
+
+export interface ApiIngredient extends ApiIngredientInput {
+  ingredient_id: string;
+  recipe_id: string;
+}
+
+export interface ApiInstructionInput {
+  step_number: number;
+  instruction: string;
+}
+
+export interface ApiInstruction extends ApiInstructionInput {
+  instruction_id: string;
+  recipe_id: string;
+}
+
+export interface ApiRecipe {
+  recipe_id: string;
+  family_id: string;
+  contributor_id: string;
+  contributor_name: string | null;
+  title: string;
+  description: string | null;
+  category: string | null;
+  preparation_time: string | null;
+  servings: number | null;
+  original_language: string;
+  original_transcript: string | null;
+  audio_reference: string | null;
+  family_story: string | null;
+  status: RecipeStatus;
+  created_at: string;
+  updated_at: string;
+  ingredients: ApiIngredient[];
+  instructions: ApiInstruction[];
+}
+
+export interface ApiRecipeListResponse {
+  items: ApiRecipe[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface ApiRecipeCreatePayload {
+  family_id: string;
+  title: string;
+  description?: string | null;
+  category?: string | null;
+  preparation_time?: string | null;
+  servings?: number | null;
+  original_language?: string;
+  original_transcript?: string | null;
+  family_story?: string | null;
+  ingredients: ApiIngredientInput[];
+  instructions: ApiInstructionInput[];
+}
+
+export interface ApiRecipeUpdatePayload {
+  title?: string;
+  description?: string | null;
+  category?: string | null;
+  preparation_time?: string | null;
+  servings?: number | null;
+  original_language?: string;
+  family_story?: string | null;
+  ingredients?: ApiIngredientInput[];
+  instructions?: ApiInstructionInput[];
+}
+
+export interface ApiRecipeTransitionPayload {
+  target_status: RecipeStatus;
+}
