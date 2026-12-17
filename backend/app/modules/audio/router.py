@@ -1,0 +1,421 @@
+"""Audio upload, confirmation, and authorized playback endpoints under /api/v1/audio."""
+
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response, status
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.core.config import Settings, get_settings
+from app.core.database import get_db
+from app.core.exceptions import DomainError
+from app.core.http_errors import to_http_exception
+from app.core.rate_limit import enforce_rate_limit
+from app.models.domain import User
+from app.modules.ai.service import RecipeExtractionService
+from app.modules.audio.service import AudioService
+from app.modules.audio.transcription_service import TranscriptionService
+from app.modules.auth.dependencies import get_current_user
+from app.repositories.sqlalchemy_repos import (
+    SQLAlchemyAudioRepository,
+    SQLAlchemyExtractionRepository,
+    SQLAlchemyFamilyRepository,
+    SQLAlchemyRecipeRepository,
+    SQLAlchemyTranscriptionRepository,
+)
+from app.schemas.ai import RecipeExtractionJobResponse
+from app.schemas.audio import (
+    AudioCleanupResponse,
+    AudioConfirmRequest,
+    AudioPlaybackUrlResponse,
+    AudioRecordingResponse,
+    AudioTranscribeRequest,
+    AudioUploadUrlRequest,
+    AudioUploadUrlResponse,
+    TranscriptionJobResponse,
+)
+from app.services.bedrock_service import Boto3BedrockRecipeExtractor, RecipeExtractor
+from app.services.s3_storage import Boto3S3AudioStorage, S3AudioStorage
+from app.services.transcribe_service import AudioTranscriber, Boto3AudioTranscriber
+
+router = APIRouter(prefix="/audio", tags=["audio"])
+
+
+def get_s3_audio_storage(
+    settings: Settings = Depends(get_settings),
+) -> S3AudioStorage:
+    try:
+        return Boto3S3AudioStorage(settings)
+    except DomainError as exc:
+        raise to_http_exception(exc) from exc
+
+
+def _get_audio_service(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    storage: S3AudioStorage = Depends(get_s3_audio_storage),
+) -> AudioService:
+    return AudioService(
+        families=SQLAlchemyFamilyRepository(db),
+        recipes=SQLAlchemyRecipeRepository(db),
+        audio_repo=SQLAlchemyAudioRepository(db),
+        storage=storage,
+        settings=settings,
+        db=db,
+    )
+
+
+def get_audio_transcriber(
+    settings: Settings = Depends(get_settings),
+) -> AudioTranscriber:
+    try:
+        return Boto3AudioTranscriber(settings)
+    except DomainError as exc:
+        raise to_http_exception(exc) from exc
+
+
+def _get_transcription_service(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    transcriber: AudioTranscriber = Depends(get_audio_transcriber),
+) -> TranscriptionService:
+    return TranscriptionService(
+        families=SQLAlchemyFamilyRepository(db),
+        recipes=SQLAlchemyRecipeRepository(db),
+        audio_repo=SQLAlchemyAudioRepository(db),
+        transcriptions=SQLAlchemyTranscriptionRepository(db),
+        transcriber=transcriber,
+        settings=settings,
+        db=db,
+    )
+
+
+def get_recipe_extractor(
+    settings: Settings = Depends(get_settings),
+) -> RecipeExtractor:
+    try:
+        return Boto3BedrockRecipeExtractor(settings)
+    except DomainError as exc:
+        raise to_http_exception(exc) from exc
+
+
+def _get_extraction_service(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    extractor: RecipeExtractor = Depends(get_recipe_extractor),
+) -> RecipeExtractionService:
+    return RecipeExtractionService(
+        families=SQLAlchemyFamilyRepository(db),
+        recipes=SQLAlchemyRecipeRepository(db),
+        audio_repo=SQLAlchemyAudioRepository(db),
+        transcriptions=SQLAlchemyTranscriptionRepository(db),
+        extractions=SQLAlchemyExtractionRepository(db),
+        extractor=extractor,
+        settings=settings,
+        db=db,
+    )
+
+
+def _get_extraction_read_service(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> RecipeExtractionService:
+    return RecipeExtractionService(
+        families=SQLAlchemyFamilyRepository(db),
+        recipes=SQLAlchemyRecipeRepository(db),
+        audio_repo=SQLAlchemyAudioRepository(db),
+        transcriptions=SQLAlchemyTranscriptionRepository(db),
+        extractions=SQLAlchemyExtractionRepository(db),
+        extractor=None,
+        settings=settings,
+        db=db,
+    )
+
+
+def _enforce_upload_rate_limit(
+    current_user: User = Depends(get_current_user),
+    settings: Settings = Depends(get_settings),
+    db: Session = Depends(get_db),
+) -> None:
+    enforce_rate_limit(
+        scope="audio_upload_url",
+        subject_key=f"user:{current_user.user_id}",
+        limit=settings.rate_limit_upload_per_minute,
+        window_seconds=60,
+        settings=settings,
+        db=db,
+    )
+
+
+def _enforce_transcribe_rate_limit(
+    current_user: User = Depends(get_current_user),
+    settings: Settings = Depends(get_settings),
+    db: Session = Depends(get_db),
+) -> None:
+    enforce_rate_limit(
+        scope="audio_transcribe",
+        subject_key=f"user:{current_user.user_id}",
+        limit=settings.rate_limit_transcribe_per_minute,
+        window_seconds=60,
+        settings=settings,
+        db=db,
+    )
+    enforce_rate_limit(
+        scope="audio_transcribe_daily",
+        subject_key=f"user:{current_user.user_id}",
+        limit=settings.transcribe_daily_quota_per_user,
+        window_seconds=86400,
+        settings=settings,
+        db=db,
+    )
+
+
+def _enforce_extraction_rate_limit(
+    current_user: User = Depends(get_current_user),
+    settings: Settings = Depends(get_settings),
+    db: Session = Depends(get_db),
+) -> None:
+    enforce_rate_limit(
+        scope="bedrock_extract",
+        subject_key=f"user:{current_user.user_id}",
+        limit=settings.rate_limit_bedrock_per_minute,
+        window_seconds=60,
+        settings=settings,
+        db=db,
+    )
+    enforce_rate_limit(
+        scope="bedrock_daily",
+        subject_key=f"user:{current_user.user_id}",
+        limit=settings.bedrock_daily_quota_per_user,
+        window_seconds=86400,
+        settings=settings,
+        db=db,
+    )
+
+
+@router.post(
+    "/upload-url",
+    response_model=AudioUploadUrlResponse,
+    summary="Request a presigned S3 upload URL for a family recipe recording",
+    description=(
+        "Validates audio MIME type, maximum size, and active family membership, then generates "
+        "a private family-scoped S3 object key and short-lived presigned PUT URL. "
+        "Requires Amazon S3 configuration (S3_AUDIO_BUCKET)."
+    ),
+)
+def request_audio_upload_url(
+    payload: AudioUploadUrlRequest,
+    current_user: User = Depends(get_current_user),
+    _rate_limit: None = Depends(_enforce_upload_rate_limit),
+    service: AudioService = Depends(_get_audio_service),
+) -> AudioUploadUrlResponse:
+    try:
+        return service.create_upload_url(current_user, payload)
+    except DomainError as exc:
+        raise to_http_exception(exc) from exc
+
+
+@router.post(
+    "/confirm",
+    response_model=AudioRecordingResponse,
+    summary="Confirm an uploaded audio recording in S3",
+    description=(
+        "Checks via S3 HeadObject that the recording exists and matches size/MIME limits, "
+        "marks it CONFIRMED, and optionally associates it with an authorized recipe."
+    ),
+)
+def confirm_audio_upload(
+    payload: AudioConfirmRequest,
+    current_user: User = Depends(get_current_user),
+    service: AudioService = Depends(_get_audio_service),
+) -> AudioRecordingResponse:
+    try:
+        recording = service.confirm_upload(current_user, payload)
+        return AudioRecordingResponse.model_validate(recording)
+    except DomainError as exc:
+        raise to_http_exception(exc) from exc
+
+
+@router.get(
+    "/{audio_id}/playback-url",
+    response_model=AudioPlaybackUrlResponse,
+    summary="Get a short-lived presigned playback URL for a confirmed audio recording",
+    description=(
+        "Verifies authentication, family membership, recipe visibility, and CONFIRMED upload status "
+        "before issuing a short-lived presigned S3 GET URL."
+    ),
+)
+def get_audio_playback_url(
+    audio_id: str,
+    current_user: User = Depends(get_current_user),
+    service: AudioService = Depends(_get_audio_service),
+) -> AudioPlaybackUrlResponse:
+    try:
+        return service.get_playback_url(audio_id, current_user)
+    except DomainError as exc:
+        raise to_http_exception(exc) from exc
+
+
+@router.post(
+    "/{audio_id}/transcribe",
+    response_model=TranscriptionJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Start an asynchronous Amazon Transcribe job for a confirmed audio recording",
+    description=(
+        "Requires confirmed S3 audio, active family membership, edit permissions on the recording "
+        "or recipe draft, and an explicit supported Amazon Transcribe locale (hi-IN, en-IN, en-US, en-GB). "
+        "Prevents duplicate active transcription jobs for the same recording."
+    ),
+)
+def start_audio_transcription(
+    audio_id: str,
+    payload: AudioTranscribeRequest,
+    current_user: User = Depends(get_current_user),
+    _rate_limit: None = Depends(_enforce_transcribe_rate_limit),
+    service: TranscriptionService = Depends(_get_transcription_service),
+) -> TranscriptionJobResponse:
+    try:
+        job = service.start_transcription(audio_id, current_user, payload)
+        return TranscriptionJobResponse.model_validate(job)
+    except DomainError as exc:
+        raise to_http_exception(exc) from exc
+
+
+@router.get(
+    "/{audio_id}/transcription",
+    response_model=TranscriptionJobResponse,
+    summary="Get transcription job status and preserved transcript for an audio recording",
+    description=(
+        "Polls Amazon Transcribe for active jobs, persists the exact completed transcript when ready, "
+        "and enforces family membership and recipe draft visibility rules."
+    ),
+)
+def get_audio_transcription(
+    audio_id: str,
+    current_user: User = Depends(get_current_user),
+    service: TranscriptionService = Depends(_get_transcription_service),
+) -> TranscriptionJobResponse:
+    try:
+        job = service.get_transcription(audio_id, current_user)
+        return TranscriptionJobResponse.model_validate(job)
+    except DomainError as exc:
+        raise to_http_exception(exc) from exc
+
+
+def _run_background_extraction(
+    extraction_id: str,
+    db_bind,
+    extractor: RecipeExtractor,
+    settings: Settings,
+) -> None:
+    session_factory = sessionmaker(
+        bind=db_bind,
+        autocommit=False,
+        autoflush=False,
+        expire_on_commit=False,
+        class_=Session,
+    )
+    with session_factory() as bg_db:
+        bg_service = RecipeExtractionService(
+            families=SQLAlchemyFamilyRepository(bg_db),
+            recipes=SQLAlchemyRecipeRepository(bg_db),
+            audio_repo=SQLAlchemyAudioRepository(bg_db),
+            transcriptions=SQLAlchemyTranscriptionRepository(bg_db),
+            extractions=SQLAlchemyExtractionRepository(bg_db),
+            extractor=extractor,
+            settings=settings,
+            db=bg_db,
+        )
+        bg_service.execute_extraction_job(extraction_id, raise_on_error=False)
+
+
+@router.post(
+    "/{audio_id}/extract-recipe",
+    response_model=RecipeExtractionJobResponse,
+    summary="Extract a structured recipe draft from a completed audio transcription via Amazon Bedrock",
+    description=(
+        "Requires a COMPLETED transcription job, active family membership, and draft edit permissions. "
+        "Supports optional async_job=true to enqueue background execution and return HTTP 202 immediately "
+        "for polling via GET /audio/{audio_id}/extraction without risking API Gateway timeouts."
+    ),
+)
+def extract_recipe_from_audio(
+    audio_id: str,
+    background_tasks: BackgroundTasks,
+    response: Response,
+    async_job: bool = Query(default=False),
+    current_user: User = Depends(get_current_user),
+    _rate_limit: None = Depends(_enforce_extraction_rate_limit),
+    service: RecipeExtractionService = Depends(_get_extraction_service),
+    extractor: RecipeExtractor = Depends(get_recipe_extractor),
+    settings: Settings = Depends(get_settings),
+    db: Session = Depends(get_db),
+) -> RecipeExtractionJobResponse:
+    try:
+        if async_job:
+            queued = service.start_extraction_async(audio_id, current_user)
+            response.status_code = status.HTTP_202_ACCEPTED
+            background_tasks.add_task(
+                _run_background_extraction,
+                queued.extraction_id,
+                db.get_bind(),
+                extractor,
+                settings,
+            )
+            return queued
+        return service.extract_recipe(audio_id, current_user)
+    except DomainError as exc:
+        raise to_http_exception(exc) from exc
+
+
+@router.delete(
+    "/{audio_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete an audio recording and clean up unreferenced S3 storage",
+)
+def delete_audio_recording(
+    audio_id: str,
+    current_user: User = Depends(get_current_user),
+    service: AudioService = Depends(_get_audio_service),
+) -> Response:
+    try:
+        service.delete_audio(audio_id, current_user)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    except DomainError as exc:
+        raise to_http_exception(exc) from exc
+
+
+@router.post(
+    "/cleanup-pending",
+    response_model=AudioCleanupResponse,
+    summary="Clean up abandoned expired PENDING audio uploads for a family (Owner only)",
+)
+def cleanup_pending_audio(
+    family_id: str = Query(min_length=1),
+    max_age_hours: int | None = Query(default=None, ge=0, le=720),
+    current_user: User = Depends(get_current_user),
+    service: AudioService = Depends(_get_audio_service),
+) -> AudioCleanupResponse:
+    try:
+        return service.cleanup_expired_pending_uploads(
+            family_id, current_user, max_age_hours=max_age_hours
+        )
+    except DomainError as exc:
+        raise to_http_exception(exc) from exc
+
+
+@router.get(
+    "/{audio_id}/extraction",
+    response_model=RecipeExtractionJobResponse,
+    summary="Get the latest Bedrock recipe extraction status and structured draft metadata",
+    description=(
+        "Returns the latest extraction status, structured output metadata, and human-review flag "
+        "while enforcing family membership and recipe draft visibility."
+    ),
+)
+def get_audio_recipe_extraction(
+    audio_id: str,
+    current_user: User = Depends(get_current_user),
+    service: RecipeExtractionService = Depends(_get_extraction_read_service),
+) -> RecipeExtractionJobResponse:
+    try:
+        return service.get_extraction(audio_id, current_user)
+    except DomainError as exc:
+        raise to_http_exception(exc) from exc
