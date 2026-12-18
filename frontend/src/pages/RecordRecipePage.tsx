@@ -1,122 +1,149 @@
-import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertCircle,
+  ArrowLeft,
   ArrowRight,
+  BookOpen,
+  Check,
   CheckCircle2,
-  FileAudio,
+  Edit3,
   Loader2,
   Mic,
-  Pause,
-  Play,
+  Plus,
   RotateCcw,
-  Sparkles,
+  Save,
   Square,
-  Upload,
+  Trash2,
   Volume2,
 } from 'lucide-react';
-import { AudioTranscriptionPanel } from '@/components/AudioTranscriptionPanel';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
-import { PageHeader } from '@/components/ui/PageHeader';
-import { RecordingStatus, useAudioRecorder } from '@/hooks/useAudioRecorder';
 import { useApiHealth } from '@/hooks/useApiHealth';
+import { useAudioRecorder } from '@/hooks/useAudioRecorder';
 import { ApiError } from '@/services/api';
 import {
-  formatFileSize,
   formatRecordingDuration,
   prepareAudioFileForUpload,
 } from '@/services/audioHelpers';
-import { uploadAndConfirmRecipeAudio } from '@/services/audioService';
+import {
+  extractRecipeDirectlyFromAudio,
+  extractRecipeFromAudio,
+  getAudioExtraction,
+  getAudioTranscription,
+  startAudioTranscription,
+  uploadAndConfirmRecipeAudio,
+} from '@/services/audioService';
 import { withDevSession } from '@/services/devAuth';
 import { listFamilies } from '@/services/familyService';
-import { createRecipe, listRecipes } from '@/services/recipeService';
-import { ApiFamily, ApiRecipe, AudioRecordingResponse } from '@/types/api';
+import {
+  buildRecipeFormPayload,
+  createInitialDraftFormState,
+  formatIngredientQuantityForDisplay,
+  isUnspecifiedQuantity,
+  mapApiRecipeToDraftState,
+  RecipeDraftFormState,
+  renumberInstructions,
+} from '@/services/recipeHelpers';
+import { createRecipe, getRecipe, updateRecipe } from '@/services/recipeService';
+import { ApiFamily, ApiRecipe, TranscribeLanguageCode } from '@/types/api';
 
-type RecordingLanguage = 'Hindi' | 'English' | 'Hinglish';
-type DraftTargetMode = 'new' | 'existing';
-type UploadPhase = 'idle' | 'creating_draft' | 'uploading' | 'confirming' | 'confirmed' | 'error';
+type RecordingLanguage = 'Hindi' | 'Hinglish' | 'English';
+type RecordFlowScreen = 'record' | 'consent' | 'preparing' | 'review' | 'saved';
 
-const RECORDING_LANGUAGES: Array<{
-  value: RecordingLanguage;
-  hint: string;
-}> = [
-  { value: 'Hindi', hint: 'Pure Hindi voice storytelling' },
-  { value: 'Hinglish', hint: 'Natural Hindi & English mix' },
-  { value: 'English', hint: 'English narration with family terms' },
-];
+const LANGUAGES: RecordingLanguage[] = ['Hindi', 'Hinglish', 'English'];
 
-const statusBadgeStyles: Record<RecordingStatus, string> = {
-  IDLE: 'bg-ivory-dark text-ink/75 border-sand/50',
-  RECORDING: 'bg-terracotta/15 text-terracotta border-terracotta/40',
-  PAUSED: 'bg-sand/30 text-espresso border-sand',
-  COMPLETED: 'bg-sage/20 text-sage border-sage/40',
-};
+const POLL_INTERVAL_MS = 1500;
+const MAX_POLL_ATTEMPTS = 40;
 
-const EDITABLE_STATUSES = new Set(['UPLOADING', 'DRAFT', 'FAILED']);
+function resolveTranscribeLocale(language: RecordingLanguage): TranscribeLanguageCode {
+  if (language === 'English') {
+    return 'en-IN';
+  }
+  return 'hi-IN';
+}
 
-function describeUploadFailure(err: unknown): string {
+function describeSimpleProcessingFallback(err: unknown): string {
   if (err instanceof ApiError) {
-    if (err.status === 503) {
-      return 'AWS S3 audio storage is not configured on the backend yet. Your recording remains available as a local browser preview below, and no cloud upload occurred.';
-    }
     if (err.status === 401) {
-      return 'Your session has expired. Please sign in again before uploading a family recording.';
+      return 'Your sign-in session expired. Please sign in again so we can save your recipe.';
     }
-    if (err.status === 403) {
-      return err.detail || 'You do not have permission to attach audio to this recipe.';
+    if (err.status === 413) {
+      return 'This recording is too large to process automatically. Your recording is safe here, and you can add the recipe details yourself.';
     }
-    if (err.status === 409) {
-      return err.detail || 'This upload could not be confirmed. You can retry the upload cleanly.';
+    if (err.status === 429) {
+      return 'Too many requests just now, or the daily limit was reached. You can add the recipe details yourself below or try again later.';
     }
-    return err.detail || err.message;
+    if (err.status === 504 || err.status === 408) {
+      return 'Preparing your recipe took too long just now. Your recording is safe here — you can try preparing again or add the recipe details yourself.';
+    }
+    if (err.status === 503) {
+      return 'Automatic recipe writing is not available right now. Your recording is safe here, and you can add the recipe details yourself.';
+    }
   }
-  if (err instanceof Error && err.message) {
-    return err.message;
-  }
-  return 'An unexpected error occurred while uploading the audio recording.';
+  return 'We could not organize the recipe automatically right now. Your recording is safe here, and you can add the recipe details yourself.';
+}
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms);
+  });
 }
 
 export function RecordRecipePage() {
   const { health } = useApiHealth();
-  const isS3Configured =
+  const isCloudStorageEnabled =
     health?.aws_mode === 's3-configured' || health?.aws_mode === 'cognito-and-s3-configured';
+  const useGeminiDirectExtraction = Boolean(
+    health?.ai_provider === 'gemini' ||
+      (health?.ai_extraction_enabled && !isCloudStorageEnabled)
+  );
+  const canTryAutomaticExtraction = useGeminiDirectExtraction || isCloudStorageEnabled;
 
   const recorder = useAudioRecorder();
 
+  const [screen, setScreen] = useState<RecordFlowScreen>('record');
   const [language, setLanguage] = useState<RecordingLanguage>('Hinglish');
-  const [recipeTitle, setRecipeTitle] = useState('');
+
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [selectedFileUrl, setSelectedFileUrl] = useState<string | null>(null);
   const selectedFileUrlRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const [showAudioPlayer, setShowAudioPlayer] = useState(false);
 
   const [activeFamily, setActiveFamily] = useState<ApiFamily | null>(null);
-  const [editableRecipes, setEditableRecipes] = useState<ApiRecipe[]>([]);
-  const [contextLoading, setContextLoading] = useState(true);
-  const [contextError, setContextError] = useState<string | null>(null);
+  const [familyLoading, setFamilyLoading] = useState(true);
+  const [familyError, setFamilyError] = useState<string | null>(null);
 
-  const [draftTargetMode, setDraftTargetMode] = useState<DraftTargetMode>('new');
-  const [selectedRecipeId, setSelectedRecipeId] = useState<string>('');
-  const createdDraftIdRef = useRef<string | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const [preparingFallbackMessage, setPreparingFallbackMessage] = useState<string | null>(null);
+  const activePrepareRunRef = useRef(0);
+  const mountedRef = useRef(true);
 
-  const [uploadPhase, setUploadPhase] = useState<UploadPhase>('idle');
-  const [uploadPercent, setUploadPercent] = useState(0);
-  const [uploadError, setUploadError] = useState<string | null>(null);
-  const [confirmedRecording, setConfirmedRecording] = useState<AudioRecordingResponse | null>(null);
-  const [confirmedRecipeId, setConfirmedRecipeId] = useState<string | null>(null);
-  const isSubmittingRef = useRef(false);
+  // Review state
+  const [draftForm, setDraftForm] = useState<RecipeDraftFormState>(() => ({
+    ...createInitialDraftFormState('Hinglish'),
+    ingredients: [],
+    instructions: [],
+  }));
+  const [cookingTips, setCookingTips] = useState<string[]>([]);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [editingIngredientIndex, setEditingIngredientIndex] = useState<number | null>(null);
+  const [editingStepIndex, setEditingStepIndex] = useState<number | null>(null);
+  const [editingStory, setEditingStory] = useState(false);
 
-  const revokeSelectedFileUrl = () => {
-    if (selectedFileUrlRef.current) {
-      URL.revokeObjectURL(selectedFileUrlRef.current);
-      selectedFileUrlRef.current = null;
-    }
-    setSelectedFileUrl(null);
-  };
+  const [persistedRecipeId, setPersistedRecipeId] = useState<string | null>(null);
+  const [savedRecipe, setSavedRecipe] = useState<ApiRecipe | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const saveInFlightRef = useRef(false);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      activePrepareRunRef.current += 1;
       if (selectedFileUrlRef.current) {
         URL.revokeObjectURL(selectedFileUrlRef.current);
         selectedFileUrlRef.current = null;
@@ -126,94 +153,81 @@ export function RecordRecipePage() {
 
   useEffect(() => {
     let active = true;
-    async function loadFamilyContext() {
-      setContextLoading(true);
-      setContextError(null);
+    async function loadFamily() {
+      setFamilyLoading(true);
+      setFamilyError(null);
       try {
-        const result = await withDevSession(async () => {
-          const families = await listFamilies();
-          const primaryFamily = families[0] ?? null;
-          if (!primaryFamily) {
-            return { primaryFamily: null, drafts: [] as ApiRecipe[] };
-          }
-          const recipeList = await listRecipes({ family_id: primaryFamily.family_id, limit: 50 });
-          const drafts = recipeList.items.filter((item) => EDITABLE_STATUSES.has(item.status));
-          return { primaryFamily, drafts };
-        });
+        const families = await withDevSession(() => listFamilies());
         if (!active) return;
-        setActiveFamily(result.primaryFamily);
-        setEditableRecipes(result.drafts);
-        if (result.drafts.length > 0) {
-          setSelectedRecipeId((prev) => prev || result.drafts[0].recipe_id);
-        }
+        setActiveFamily(families[0] ?? null);
       } catch (err) {
         if (!active) return;
-        setContextError(
-          err instanceof Error ? err.message : 'Unable to load your family kitchen context.'
+        setFamilyError(
+          err instanceof Error
+            ? err.message
+            : 'We could not load your family cookbook right now.'
         );
       } finally {
         if (active) {
-          setContextLoading(false);
+          setFamilyLoading(false);
         }
       }
     }
-    void loadFamilyContext();
+    void loadFamily();
     return () => {
       active = false;
     };
   }, []);
 
+  const revokeSelectedFileUrl = () => {
+    if (selectedFileUrlRef.current) {
+      URL.revokeObjectURL(selectedFileUrlRef.current);
+      selectedFileUrlRef.current = null;
+    }
+    setSelectedFileUrl(null);
+  };
+
   const activeAudioFile = useMemo(
     () => selectedFile ?? recorder.recordedFile,
     [selectedFile, recorder.recordedFile]
   );
-
   const activePreviewUrl = selectedFile ? selectedFileUrl : recorder.previewUrl;
-  const activeSourceLabel = selectedFile
-    ? 'Uploaded audio file'
-    : recorder.recordedFile
-      ? 'Live microphone recording'
-      : null;
-
-  const isUploading =
-    uploadPhase === 'creating_draft' ||
-    uploadPhase === 'uploading' ||
-    uploadPhase === 'confirming';
-
-  const clearUploadFeedback = () => {
-    setUploadPhase('idle');
-    setUploadPercent(0);
-    setUploadError(null);
-    setConfirmedRecording(null);
-    setConfirmedRecipeId(null);
-  };
+  const hasCompletedRecording =
+    Boolean(activeAudioFile) &&
+    recorder.status !== 'RECORDING' &&
+    recorder.status !== 'PAUSED';
 
   const handleStartRecording = async () => {
-    clearUploadFeedback();
     revokeSelectedFileUrl();
     setSelectedFile(null);
+    setShowAudioPlayer(false);
+    setPreparingFallbackMessage(null);
+    setSaveError(null);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
-    await recorder.startRecording(recipeTitle);
+    await recorder.startRecording();
   };
 
-  const handleResetAll = () => {
+  const handleRecordAgain = () => {
     recorder.resetRecording();
     revokeSelectedFileUrl();
     setSelectedFile(null);
-    createdDraftIdRef.current = null;
+    setShowAudioPlayer(false);
+    setPreparingFallbackMessage(null);
+    setSaveError(null);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
-    clearUploadFeedback();
   };
 
   const handleFileSelected = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0] ?? null;
-    clearUploadFeedback();
     recorder.resetRecording();
     revokeSelectedFileUrl();
+    setShowAudioPlayer(false);
+    setPreparingFallbackMessage(null);
+    setSaveError(null);
     if (!file) {
       setSelectedFile(null);
       return;
@@ -224,572 +238,1293 @@ export function RecordRecipePage() {
     setSelectedFile(file);
   };
 
-  const handleUploadAndSave = async () => {
-    if (isSubmittingRef.current || !activeAudioFile || !activeFamily) {
-      return;
-    }
-
-    isSubmittingRef.current = true;
-    setUploadError(null);
-    setConfirmedRecording(null);
-    setConfirmedRecipeId(null);
-    setUploadPercent(0);
-
-    try {
-      let targetRecipeId: string | undefined;
-
-      if (draftTargetMode === 'existing' && selectedRecipeId) {
-        targetRecipeId = selectedRecipeId;
-      } else if (createdDraftIdRef.current) {
-        // Reuse the draft created in an earlier failed upload attempt to prevent duplicates.
-        targetRecipeId = createdDraftIdRef.current;
-      } else {
-        setUploadPhase('creating_draft');
-        const createdDraft = await createRecipe({
-          family_id: activeFamily.family_id,
-          title: recipeTitle.trim() || 'Untitled Spoken Recipe',
-          original_language: language,
-          ingredients: [],
-          instructions: [],
-        });
-        createdDraftIdRef.current = createdDraft.recipe_id;
-        targetRecipeId = createdDraft.recipe_id;
-        setEditableRecipes((prev) => [createdDraft, ...prev]);
-      }
-
-      setUploadPhase('uploading');
-      const uploadReadyFile = prepareAudioFileForUpload(activeAudioFile);
-
-      const confirmed = await uploadAndConfirmRecipeAudio({
-        familyId: activeFamily.family_id,
-        recipeId: targetRecipeId,
-        file: uploadReadyFile,
-        onProgress: (progress) => {
-          setUploadPercent(progress.percent);
-          if (progress.percent >= 100) {
-            setUploadPhase('confirming');
-          }
-        },
+  const handleListenToRecording = () => {
+    setShowAudioPlayer(true);
+    const audioEl = audioPlayerRef.current;
+    if (audioEl && typeof audioEl.play === 'function') {
+      void Promise.resolve(audioEl.play()).catch(() => {
+        // Browsers may restrict programmatic play in some environments; native controls remain visible.
       });
-
-      setUploadPhase('confirmed');
-      setUploadPercent(100);
-      setConfirmedRecording(confirmed);
-      setConfirmedRecipeId(confirmed.recipe_id ?? targetRecipeId ?? null);
-      createdDraftIdRef.current = null;
-    } catch (err) {
-      setUploadPhase('error');
-      setUploadError(describeUploadFailure(err));
-    } finally {
-      isSubmittingRef.current = false;
     }
   };
 
-  return (
-    <div>
-      <PageHeader
-        title="Preserve a Family Recipe"
-        subtitle="Some dishes live only in spoken memories — a pinch of haldi, a splash of ghee, the sound of someone you love explaining how it’s always been done. Record their voice so future generations never lose the andaaz."
-        actions={
-          <Link to="/cookbook">
-            <Button variant="outline">Back to Cookbook</Button>
-          </Link>
+  const openReviewScreen = useCallback((forManualEntry: boolean) => {
+    setSaveError(null);
+    setEditingIngredientIndex(null);
+    setEditingStepIndex(null);
+    setEditingStory(false);
+    setEditingTitle(forManualEntry);
+    setScreen('review');
+  }, []);
+
+  const runAutomaticPreparation = useCallback(async () => {
+    if (!activeAudioFile || !activeFamily) {
+      return;
+    }
+
+    const runId = ++activePrepareRunRef.current;
+    const isCurrentRun = () => mountedRef.current && activePrepareRunRef.current === runId;
+
+    setPreparing(true);
+    setPreparingFallbackMessage(null);
+
+    if (!canTryAutomaticExtraction) {
+      setPreparing(false);
+      setPreparingFallbackMessage(
+        'Automatic recipe writing is not turned on right now. Your recording is safe here, and you can add the recipe details yourself.'
+      );
+      return;
+    }
+
+    try {
+      const uploadReady = prepareAudioFileForUpload(activeAudioFile);
+
+      if (useGeminiDirectExtraction) {
+        const directResult = await withDevSession(() =>
+          extractRecipeDirectlyFromAudio({
+            familyId: activeFamily.family_id,
+            language,
+            file: uploadReady,
+          })
+        );
+        if (!isCurrentRun()) return;
+
+        const structured = directResult.structured_recipe;
+        setPersistedRecipeId(null);
+        setDraftForm((prev) => ({
+          ...prev,
+          title: structured.title || '',
+          originalLanguage: language,
+          originalTranscript: directResult.original_transcript ?? '',
+          familyStory: structured.family_story ?? '',
+          ingredients: structured.ingredients.map((item) => ({
+            name: item.name,
+            quantity: isUnspecifiedQuantity(item.quantity) ? '' : item.quantity ?? '',
+            originalPhrase: item.original_phrase,
+            certainty: item.certainty,
+          })),
+          instructions: renumberInstructions(
+            structured.instructions.map((step) => ({
+              stepNumber: step.step_number,
+              instruction: step.instruction,
+            }))
+          ),
+        }));
+        setCookingTips(structured.cooking_tips ?? []);
+        setPreparing(false);
+        openReviewScreen(false);
+        return;
+      }
+
+      const confirmed = await uploadAndConfirmRecipeAudio({
+        familyId: activeFamily.family_id,
+        file: uploadReady,
+      });
+      if (!isCurrentRun()) return;
+
+      let transcriptionJob = await startAudioTranscription(confirmed.audio_id, {
+        language_code: resolveTranscribeLocale(language),
+      });
+      if (!isCurrentRun()) return;
+
+      let pollCount = 0;
+      while (
+        (transcriptionJob.status === 'PENDING' || transcriptionJob.status === 'IN_PROGRESS') &&
+        pollCount < MAX_POLL_ATTEMPTS
+      ) {
+        await waitMs(POLL_INTERVAL_MS);
+        if (!isCurrentRun()) return;
+        transcriptionJob = await getAudioTranscription(confirmed.audio_id);
+        pollCount += 1;
+      }
+
+      if (!isCurrentRun()) return;
+      if (transcriptionJob.status !== 'COMPLETED' || !transcriptionJob.transcript_text?.trim()) {
+        throw new Error(
+          transcriptionJob.error_message || 'Could not finish transcribing the recording.'
+        );
+      }
+
+      const transcriptText = transcriptionJob.transcript_text.trim();
+      setDraftForm((prev) => ({
+        ...prev,
+        originalLanguage: language,
+        originalTranscript: transcriptText,
+      }));
+
+      let extractionJob = await extractRecipeFromAudio(confirmed.audio_id, {
+        asyncJob: true,
+      });
+      if (!isCurrentRun()) return;
+
+      let extractPollCount = 0;
+      while (
+        (extractionJob.status === 'PENDING' || extractionJob.status === 'IN_PROGRESS') &&
+        extractPollCount < MAX_POLL_ATTEMPTS
+      ) {
+        await waitMs(POLL_INTERVAL_MS);
+        if (!isCurrentRun()) return;
+        extractionJob = await getAudioExtraction(confirmed.audio_id);
+        extractPollCount += 1;
+      }
+
+      if (!isCurrentRun()) return;
+      if (extractionJob.status !== 'COMPLETED' || !extractionJob.structured_recipe) {
+        throw new Error(
+          extractionJob.error_message || 'Could not organize the recipe automatically.'
+        );
+      }
+
+      if (extractionJob.recipe_id) {
+        setPersistedRecipeId(extractionJob.recipe_id);
+        try {
+          const fetchedRecipe = await withDevSession(() => getRecipe(extractionJob.recipe_id!));
+          if (!isCurrentRun()) return;
+          const mapped = mapApiRecipeToDraftState(fetchedRecipe);
+          setDraftForm({
+            ...mapped,
+            originalLanguage: language,
+          });
+        } catch {
+          const structured = extractionJob.structured_recipe;
+          setDraftForm((prev) => ({
+            ...prev,
+            title: structured.title || '',
+            originalLanguage: language,
+            originalTranscript: transcriptText,
+            familyStory: structured.family_story ?? '',
+            ingredients: structured.ingredients.map((item) => ({
+              name: item.name,
+              quantity: isUnspecifiedQuantity(item.quantity) ? '' : item.quantity ?? '',
+              originalPhrase: item.original_phrase,
+              certainty: item.certainty,
+            })),
+            instructions: renumberInstructions(
+              structured.instructions.map((step) => ({
+                stepNumber: step.step_number,
+                instruction: step.instruction,
+              }))
+            ),
+          }));
         }
-      />
+      } else {
+        const structured = extractionJob.structured_recipe;
+        setDraftForm((prev) => ({
+          ...prev,
+          title: structured.title || '',
+          originalLanguage: language,
+          originalTranscript: transcriptText,
+          familyStory: structured.family_story ?? '',
+          ingredients: structured.ingredients.map((item) => ({
+            name: item.name,
+            quantity: isUnspecifiedQuantity(item.quantity) ? '' : item.quantity ?? '',
+            originalPhrase: item.original_phrase,
+            certainty: item.certainty,
+          })),
+          instructions: renumberInstructions(
+            structured.instructions.map((step) => ({
+              stepNumber: step.step_number,
+              instruction: step.instruction,
+            }))
+          ),
+        }));
+      }
 
-      {!isS3Configured ? (
-        <div
-          className="mb-6 flex items-start gap-3 rounded-xl border border-sand bg-sand/15 px-4 py-3 text-sm text-espresso"
-          role="status"
-        >
-          <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-terracotta" />
-          <div>
-            <p className="font-medium">Local browser preview mode (AWS S3 is not configured)</p>
-            <p className="mt-0.5 text-xs text-ink/75">
-              You can record with your browser microphone or pick an audio file for local playback
-              preview. Cloud storage upload requires AWS S3 configuration on the backend;
-              transcription and AI structuring are reserved for a later phase.
-            </p>
+      const tips = extractionJob.structured_recipe.cooking_tips ?? [];
+      setCookingTips(tips);
+      setPreparing(false);
+      openReviewScreen(false);
+    } catch (err) {
+      if (!isCurrentRun()) return;
+      setPreparing(false);
+      setPreparingFallbackMessage(describeSimpleProcessingFallback(err));
+    }
+  }, [
+    activeAudioFile,
+    activeFamily,
+    canTryAutomaticExtraction,
+    language,
+    openReviewScreen,
+    useGeminiDirectExtraction,
+  ]);
+
+  const handleContinueFromRecording = () => {
+    if (!hasCompletedRecording || !activeFamily) {
+      return;
+    }
+    setDraftForm((prev) => ({
+      ...prev,
+      originalLanguage: language,
+    }));
+    if (useGeminiDirectExtraction) {
+      setScreen('consent');
+      return;
+    }
+    setScreen('preparing');
+    void runAutomaticPreparation();
+  };
+
+  const handleConfirmAiConsent = () => {
+    if (!hasCompletedRecording || !activeFamily) {
+      return;
+    }
+    setScreen('preparing');
+    void runAutomaticPreparation();
+  };
+
+  const handleCancelAiConsent = () => {
+    setPreparing(false);
+    setPreparingFallbackMessage(null);
+    setScreen('record');
+  };
+
+  const handleBackFromPreparing = () => {
+    activePrepareRunRef.current += 1;
+    setPreparing(false);
+    setPreparingFallbackMessage(null);
+    setScreen('record');
+  };
+
+  const handleAddIngredient = () => {
+    setSaveError(null);
+    if (draftForm.title.trim()) {
+      setEditingTitle(false);
+    }
+    setEditingStepIndex(null);
+    setEditingStory(false);
+    setDraftForm((prev) => {
+      const nextIngredients = [
+        ...prev.ingredients,
+        {
+          name: '',
+          quantity: '',
+          originalPhrase: '',
+          certainty: 'UNKNOWN' as const,
+        },
+      ];
+      setEditingIngredientIndex(nextIngredients.length - 1);
+      return {
+        ...prev,
+        ingredients: nextIngredients,
+      };
+    });
+  };
+
+  const handleRemoveIngredient = (index: number) => {
+    setSaveError(null);
+    setDraftForm((prev) => ({
+      ...prev,
+      ingredients: prev.ingredients.filter((_, idx) => idx !== index),
+    }));
+    setEditingIngredientIndex((prev) => {
+      if (prev === null) return null;
+      if (prev === index) return null;
+      return prev > index ? prev - 1 : prev;
+    });
+  };
+
+  const handleAddStep = () => {
+    setSaveError(null);
+    if (draftForm.title.trim()) {
+      setEditingTitle(false);
+    }
+    setEditingIngredientIndex(null);
+    setEditingStory(false);
+    setDraftForm((prev) => {
+      const nextSteps = renumberInstructions([
+        ...prev.instructions,
+        { stepNumber: prev.instructions.length + 1, instruction: '' },
+      ]);
+      setEditingStepIndex(nextSteps.length - 1);
+      return {
+        ...prev,
+        instructions: nextSteps,
+      };
+    });
+  };
+
+  const handleRemoveStep = (index: number) => {
+    setSaveError(null);
+    setDraftForm((prev) => ({
+      ...prev,
+      instructions: renumberInstructions(prev.instructions.filter((_, idx) => idx !== index)),
+    }));
+    setEditingStepIndex((prev) => {
+      if (prev === null) return null;
+      if (prev === index) return null;
+      return prev > index ? prev - 1 : prev;
+    });
+  };
+
+  const handleSaveRecipe = async () => {
+    if (saveInFlightRef.current || !activeFamily) {
+      return;
+    }
+    setSaveError(null);
+
+    const tipsNote =
+      cookingTips.length > 0 && !draftForm.familyStory.trim()
+        ? cookingTips.join(' ')
+        : draftForm.familyStory.trim();
+
+    let payload: ReturnType<typeof buildRecipeFormPayload>;
+    try {
+      payload = buildRecipeFormPayload({
+        ...draftForm,
+        originalLanguage: language,
+        familyStory: tipsNote,
+      });
+    } catch (err) {
+      setSaveError(
+        err instanceof Error ? err.message : 'Please give your recipe a name before saving.'
+      );
+      setEditingTitle(true);
+      return;
+    }
+
+    saveInFlightRef.current = true;
+    setSaving(true);
+    try {
+      let persisted: ApiRecipe;
+      if (persistedRecipeId) {
+        const { original_transcript: _ignored, ...updatePayload } = payload;
+        persisted = await withDevSession(() => updateRecipe(persistedRecipeId, updatePayload));
+      } else {
+        persisted = await withDevSession(() =>
+          createRecipe({
+            family_id: activeFamily.family_id,
+            ...payload,
+          })
+        );
+      }
+
+      setPersistedRecipeId(persisted.recipe_id);
+      setSavedRecipe(persisted);
+      setDraftForm(mapApiRecipeToDraftState(persisted));
+      setScreen('saved');
+    } catch (err) {
+      setSaveError(
+        err instanceof Error
+          ? err.message
+          : 'We could not save your recipe right now. Please try again.'
+      );
+    } finally {
+      saveInFlightRef.current = false;
+      setSaving(false);
+    }
+  };
+
+  const handleResetAll = () => {
+    activePrepareRunRef.current += 1;
+    recorder.resetRecording();
+    revokeSelectedFileUrl();
+    setSelectedFile(null);
+    setShowAudioPlayer(false);
+    setPreparing(false);
+    setPreparingFallbackMessage(null);
+    setDraftForm({
+      ...createInitialDraftFormState(language),
+      ingredients: [],
+      instructions: [],
+    });
+    setCookingTips([]);
+    setPersistedRecipeId(null);
+    setSavedRecipe(null);
+    setSaveError(null);
+    setEditingTitle(false);
+    setEditingIngredientIndex(null);
+    setEditingStepIndex(null);
+    setEditingStory(false);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+    setScreen('record');
+  };
+
+  if (familyLoading) {
+    return (
+      <div className="mx-auto max-w-2xl py-12">
+        <Card className="flex items-center justify-center gap-3 py-12 text-lg text-espresso">
+          <Loader2 className="h-6 w-6 animate-spin text-terracotta" />
+          <span>Opening your family cookbook...</span>
+        </Card>
+      </div>
+    );
+  }
+
+  if (familyError || !activeFamily) {
+    return (
+      <div className="mx-auto max-w-2xl py-8">
+        <Card className="space-y-4 p-8 text-center">
+          <h1 className="font-serif text-3xl font-semibold text-espresso">
+            {familyError ? 'Could not open your cookbook' : 'Join a family circle first'}
+          </h1>
+          <p className="text-base leading-relaxed text-ink/80">
+            {familyError ??
+              'Recipes are saved inside a family circle. Join or create your family circle to begin.'}
+          </p>
+          <div className="flex flex-wrap justify-center gap-3 pt-2">
+            <Link to="/family">
+              <Button variant="primary" className="px-6 py-3 text-base">
+                Go to Family Circle
+              </Button>
+            </Link>
+            <Link to="/cookbook">
+              <Button variant="outline" className="px-6 py-3 text-base">
+                Back to Cookbook
+              </Button>
+            </Link>
           </div>
-        </div>
-      ) : null}
+        </Card>
+      </div>
+    );
+  }
 
-      <div className="grid gap-6 lg:grid-cols-12">
-        <div className="space-y-6 lg:col-span-7">
-          <Card>
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sand/30 pb-4">
-              <div className="flex items-center gap-3">
-                <span className="flex h-11 w-11 items-center justify-center rounded-full bg-terracotta/12 text-terracotta">
-                  <Mic className="h-5 w-5" />
-                </span>
-                <div>
-                  <h2 className="font-serif text-xl font-semibold text-espresso">
-                    Voice Recorder
-                  </h2>
-                  <p className="text-xs text-ink/65">
-                    Microphone access is requested only when you click Start Recording
-                  </p>
-                </div>
-              </div>
+  const showStorySection = Boolean(draftForm.familyStory.trim() || cookingTips.length > 0);
+  const displayedStoryText =
+    draftForm.familyStory.trim() || (cookingTips.length > 0 ? cookingTips.join(' ') : '');
 
-              <span
-                className={`rounded-full border px-3 py-1 text-xs font-semibold uppercase tracking-wider ${statusBadgeStyles[recorder.status]}`}
-              >
-                {recorder.status}
-              </span>
+  return (
+    <div className="mx-auto max-w-3xl space-y-6 pb-8">
+      {/* Screen 1 — Record Recipe */}
+      {screen === 'record' ? (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <Link
+              to="/add-recipe"
+              className="inline-flex items-center gap-2 rounded-xl px-2 py-1.5 text-base font-medium text-espresso hover:text-terracotta"
+            >
+              <ArrowLeft className="h-5 w-5" />
+              Back to Recipe Options
+            </Link>
+          </div>
+
+          <Card className="space-y-8 p-6 sm:p-10">
+            <div className="space-y-2 text-center">
+              <h1 className="font-serif text-3xl font-semibold text-espresso sm:text-4xl">
+                Let&apos;s save a family recipe
+              </h1>
+              <p className="text-base text-ink/80 sm:text-lg">
+                Tell us how you make it. Take your time.
+              </p>
             </div>
 
-            {!recorder.isSupported ? (
-              <div
-                role="alert"
-                className="mt-4 flex items-start gap-2.5 rounded-xl border border-terracotta/30 bg-terracotta/10 px-4 py-3 text-sm text-espresso"
-              >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-terracotta" />
-                <p>
-                  Live microphone recording is not supported in this browser environment. Use the
-                  audio file uploader below to attach an existing recording.
-                </p>
+            {/* Three language choices */}
+            <div className="space-y-2">
+              <p className="text-center text-sm font-medium text-espresso/80">
+                Choose the language you will speak in
+              </p>
+              <div className="grid grid-cols-3 gap-3" role="group" aria-label="Language choice">
+                {LANGUAGES.map((lang) => {
+                  const selected = language === lang;
+                  return (
+                    <button
+                      key={lang}
+                      type="button"
+                      aria-pressed={selected}
+                      disabled={recorder.status === 'RECORDING'}
+                      onClick={() => setLanguage(lang)}
+                      className={`min-h-14 rounded-2xl border px-3 py-3 text-base font-semibold transition-colors disabled:opacity-60 sm:text-lg ${
+                        selected
+                          ? 'border-terracotta bg-terracotta text-paper shadow-sm'
+                          : 'border-sand/70 bg-ivory text-espresso hover:bg-ivory-dark'
+                      }`}
+                    >
+                      {lang}
+                    </button>
+                  );
+                })}
               </div>
-            ) : null}
+            </div>
 
             {recorder.error ? (
               <div
                 role="alert"
-                className="mt-4 flex items-start gap-2.5 rounded-xl border border-terracotta/35 bg-terracotta/10 px-4 py-3 text-sm text-espresso"
+                className="flex items-start gap-3 rounded-2xl border border-terracotta/40 bg-terracotta/10 p-4 text-base text-espresso"
               >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-terracotta" />
+                <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-terracotta" />
                 <p>{recorder.error}</p>
               </div>
             ) : null}
 
-            <div className="my-6 flex flex-col items-center rounded-2xl border border-sand/35 bg-ivory/75 px-6 py-8 text-center">
-              <p className="text-xs font-medium uppercase tracking-widest text-ink/55">
-                Elapsed Time
-              </p>
-              <p
-                className="mt-2 font-mono text-4xl font-semibold tracking-wider text-espresso sm:text-5xl"
-                aria-live="polite"
-              >
-                {formatRecordingDuration(recorder.durationSeconds)}
-              </p>
-              <p className="mt-2 text-xs text-ink/70">
-                {recorder.status === 'IDLE' &&
-                  'Press Start Recording when you are ready to capture the recipe.'}
-                {recorder.status === 'RECORDING' &&
-                  'Listening in the kitchen… speak naturally in your family’s own words.'}
-                {recorder.status === 'PAUSED' &&
-                  'Recording paused. Resume anytime or stop to review your recording.'}
-                {recorder.status === 'COMPLETED' &&
-                  'Microphone recording finished and ready for local preview or upload.'}
-              </p>
-
-              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-                {recorder.status === 'IDLE' || recorder.status === 'COMPLETED' ? (
-                  <Button
-                    variant="primary"
-                    onClick={() => void handleStartRecording()}
-                    disabled={!recorder.isSupported || isUploading}
+            {/* Main recording action area */}
+            <div className="flex flex-col items-center space-y-6 rounded-3xl border border-sand/45 bg-ivory/80 px-5 py-8 text-center">
+              {recorder.status === 'RECORDING' ? (
+                <>
+                  <div className="inline-flex items-center gap-2.5 rounded-full bg-terracotta/15 px-4 py-2 text-base font-semibold text-terracotta">
+                    <span
+                      aria-hidden="true"
+                      className="h-3 w-3 animate-pulse rounded-full bg-terracotta"
+                    />
+                    Recording...
+                  </div>
+                  <p
+                    className="font-mono text-4xl font-semibold tracking-wider text-espresso sm:text-5xl"
+                    aria-live="polite"
                   >
-                    <Mic className="h-4 w-4" />
-                    {recorder.status === 'COMPLETED' ? 'Record Again' : 'Start Recording'}
+                    {formatRecordingDuration(recorder.durationSeconds)}
+                  </p>
+                  <Button
+                    variant="secondary"
+                    onClick={recorder.stopRecording}
+                    className="min-h-16 w-full max-w-sm rounded-2xl px-8 py-4 text-lg font-semibold sm:text-xl"
+                  >
+                    <Square className="h-5 w-5" />
+                    Stop Recording
                   </Button>
-                ) : null}
-
-                {recorder.status === 'RECORDING' ? (
-                  <>
-                    <Button variant="outline" onClick={recorder.pauseRecording}>
-                      <Pause className="h-4 w-4" />
-                      Pause
-                    </Button>
-                    <Button variant="secondary" onClick={recorder.stopRecording}>
-                      <Square className="h-4 w-4" />
-                      Stop Recording
-                    </Button>
-                  </>
-                ) : null}
-
-                {recorder.status === 'PAUSED' ? (
-                  <>
-                    <Button variant="primary" onClick={recorder.resumeRecording}>
-                      <Play className="h-4 w-4" />
-                      Resume
-                    </Button>
-                    <Button variant="secondary" onClick={recorder.stopRecording}>
-                      <Square className="h-4 w-4" />
-                      Stop Recording
-                    </Button>
-                  </>
-                ) : null}
-
-                {recorder.status !== 'IDLE' || activeAudioFile ? (
-                  <Button variant="ghost" onClick={handleResetAll} disabled={isUploading}>
-                    <RotateCcw className="h-4 w-4" />
-                    Reset
-                  </Button>
-                ) : null}
-              </div>
-            </div>
-
-            <div className="border-t border-sand/30 pt-5">
-              <label
-                htmlFor="recipe-audio-upload"
-                className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-sand bg-ivory/60 px-4 py-5 text-center transition-colors hover:border-terracotta/60 hover:bg-ivory"
-              >
-                <Upload className="h-5 w-5 text-terracotta" />
-                <span className="mt-2 text-sm font-medium text-espresso">
-                  Or upload an existing audio recording
-                </span>
-                <span className="mt-0.5 text-xs text-ink/60">
-                  Supports MP3, WAV, M4A, OGG, or WebM voice memos (up to 25 MB)
-                </span>
-                <input
-                  ref={fileInputRef}
-                  id="recipe-audio-upload"
-                  type="file"
-                  accept="audio/*"
-                  onChange={handleFileSelected}
-                  disabled={isUploading}
-                  className="sr-only"
-                />
-              </label>
-
-              {activeAudioFile ? (
-                <div className="mt-4 space-y-3 rounded-xl border border-sage/35 bg-sage/10 p-4 text-sm">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-center gap-2.5 text-espresso">
-                      <FileAudio className="h-4 w-4 shrink-0 text-sage" />
-                      <div>
-                        <p className="font-medium">{activeAudioFile.name}</p>
-                        <p className="text-xs text-ink/65">
-                          {activeSourceLabel} · {formatFileSize(activeAudioFile.size)}
-                        </p>
-                      </div>
-                    </div>
+                </>
+              ) : hasCompletedRecording ? (
+                <>
+                  <div className="inline-flex items-center gap-2 rounded-full bg-sage-light px-4 py-1.5 text-base font-medium text-sage">
+                    <CheckCircle2 className="h-5 w-5" />
+                    Recording ready
+                    {recorder.durationSeconds > 0
+                      ? ` (${formatRecordingDuration(recorder.durationSeconds)})`
+                      : ''}
                   </div>
 
                   {activePreviewUrl ? (
-                    <div className="pt-1">
-                      <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-espresso/80">
-                        <Volume2 className="h-3.5 w-3.5 text-sage" />
-                        Local audio preview {confirmedRecording ? '(also saved to S3)' : '(not yet saved to cloud)'}
-                      </div>
-                      <audio controls src={activePreviewUrl} className="w-full">
+                    <div className="w-full max-w-md space-y-3">
+                      <Button
+                        variant="outline"
+                        onClick={handleListenToRecording}
+                        className="min-h-14 w-full rounded-2xl px-6 py-3 text-base font-semibold"
+                      >
+                        <Volume2 className="h-5 w-5 text-terracotta" />
+                        Listen to Recording
+                      </Button>
+
+                      <audio
+                        ref={audioPlayerRef}
+                        controls
+                        src={activePreviewUrl}
+                        aria-label="Recorded recipe audio"
+                        className={`w-full ${showAudioPlayer ? 'block' : 'block'}`}
+                      >
                         Your browser does not support audio playback.
                       </audio>
                     </div>
                   ) : null}
-                </div>
-              ) : null}
+
+                  <div className="flex w-full max-w-md flex-col gap-3 pt-1">
+                    <Button
+                      variant="primary"
+                      onClick={handleContinueFromRecording}
+                      className="min-h-16 w-full rounded-2xl px-8 py-4 text-lg font-semibold sm:text-xl"
+                    >
+                      Continue
+                      <ArrowRight className="h-5 w-5" />
+                    </Button>
+
+                    <Button
+                      variant="ghost"
+                      onClick={handleRecordAgain}
+                      className="min-h-12 w-full rounded-2xl text-base text-espresso"
+                    >
+                      <RotateCcw className="h-4 w-4" />
+                      Record Again
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {recorder.isSupported ? (
+                    <Button
+                      variant="primary"
+                      onClick={() => void handleStartRecording()}
+                      className="min-h-16 w-full max-w-sm rounded-2xl px-8 py-5 text-lg font-semibold sm:text-xl"
+                    >
+                      <Mic className="h-6 w-6" />
+                      Start Recording
+                    </Button>
+                  ) : (
+                    <div className="space-y-3">
+                      <p className="text-base text-espresso">
+                        Live microphone recording is not available on this device.
+                      </p>
+                      <label
+                        htmlFor="recipe-audio-upload"
+                        className="inline-flex min-h-14 cursor-pointer items-center justify-center gap-2 rounded-2xl bg-terracotta px-7 py-3.5 text-base font-semibold text-paper shadow-sm hover:bg-terracotta-dark"
+                      >
+                        Choose an Audio Recording
+                      </label>
+                    </div>
+                  )}
+
+                  {/* Unobtrusive fallback for choosing a pre-recorded audio file */}
+                  <div className="pt-1">
+                    <label
+                      htmlFor="recipe-audio-upload"
+                      className="cursor-pointer text-sm font-medium text-espresso/75 underline decoration-sand underline-offset-4 hover:text-terracotta"
+                    >
+                      Or choose a saved audio recording
+                      <input
+                        ref={fileInputRef}
+                        id="recipe-audio-upload"
+                        type="file"
+                        accept="audio/*"
+                        onChange={handleFileSelected}
+                        className="sr-only"
+                      />
+                    </label>
+                  </div>
+                </>
+              )}
             </div>
           </Card>
+        </>
+      ) : null}
 
-          <Card>
-            <h2 className="font-serif text-xl font-semibold text-espresso">
-              Recipe Context &amp; Draft Destination
-            </h2>
-            <div className="mt-4 space-y-5">
-              <div>
-                <p className="mb-2 text-sm font-medium text-espresso">Save audio to</p>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  <button
-                    type="button"
-                    onClick={() => setDraftTargetMode('new')}
-                    disabled={isUploading}
-                    className={`rounded-xl border p-3 text-left text-sm transition-colors ${
-                      draftTargetMode === 'new'
-                        ? 'border-terracotta bg-terracotta/10 text-espresso'
-                        : 'border-sand/45 bg-ivory/60 text-ink/75 hover:border-sand'
-                    }`}
-                  >
-                    <p className="font-semibold">Create new recipe draft</p>
-                    <p className="mt-0.5 text-xs text-ink/65">
-                      Creates a draft in {activeFamily?.family_name ?? 'your family kitchen'}
-                    </p>
-                  </button>
+      {/* Screen 1b — Google AI Consent Notice before uploading audio to Gemini */}
+      {screen === 'consent' ? (
+        <>
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={handleCancelAiConsent}
+              className="inline-flex items-center gap-2 rounded-xl px-2 py-1.5 text-base font-medium text-espresso hover:text-terracotta"
+            >
+              <ArrowLeft className="h-5 w-5" />
+              Back
+            </button>
+          </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setDraftTargetMode('existing')}
-                    disabled={isUploading || editableRecipes.length === 0}
-                    className={`rounded-xl border p-3 text-left text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                      draftTargetMode === 'existing'
-                        ? 'border-terracotta bg-terracotta/10 text-espresso'
-                        : 'border-sand/45 bg-ivory/60 text-ink/75 hover:border-sand'
-                    }`}
-                  >
-                    <p className="font-semibold">Attach to existing draft</p>
-                    <p className="mt-0.5 text-xs text-ink/65">
-                      {editableRecipes.length > 0
-                        ? `${editableRecipes.length} editable draft${editableRecipes.length === 1 ? '' : 's'} available`
-                        : 'No editable drafts in family yet'}
+          <Card className="space-y-6 p-6 sm:p-10">
+            <div className="space-y-3 text-center">
+              <h1 className="font-serif text-3xl font-semibold text-espresso">
+                Ready to prepare your recipe?
+              </h1>
+              <p className="mx-auto max-w-xl text-base leading-relaxed text-ink/85 sm:text-lg">
+                With your permission, your voice recording will be sent to Google&apos;s AI service
+                to write down your ingredients and cooking steps. You can review and change
+                everything before saving, or cancel and enter the recipe yourself.
+              </p>
+            </div>
+
+            {activePreviewUrl ? (
+              <div className="mx-auto max-w-md space-y-2 rounded-2xl border border-sand/50 bg-ivory/75 p-4">
+                <p className="flex items-center gap-2 text-sm font-semibold text-espresso">
+                  <Volume2 className="h-4 w-4 text-terracotta" />
+                  Listen to Recording
+                </p>
+                <audio
+                  controls
+                  src={activePreviewUrl}
+                  aria-label="Recorded recipe audio"
+                  className="w-full"
+                >
+                  Your browser does not support audio playback.
+                </audio>
+              </div>
+            ) : null}
+
+            <div className="mx-auto flex w-full max-w-md flex-col gap-3 pt-2">
+              <Button
+                variant="primary"
+                onClick={handleConfirmAiConsent}
+                className="min-h-16 w-full rounded-2xl px-8 py-4 text-lg font-semibold sm:text-xl"
+              >
+                Yes, Prepare My Recipe
+                <ArrowRight className="h-5 w-5" />
+              </Button>
+
+              <Button
+                variant="outline"
+                onClick={() => openReviewScreen(true)}
+                className="min-h-14 w-full rounded-2xl px-6 py-3 text-base font-semibold"
+              >
+                Add Recipe Details Yourself
+              </Button>
+
+              <Button
+                variant="ghost"
+                onClick={handleCancelAiConsent}
+                className="min-h-12 w-full rounded-2xl text-base text-espresso"
+              >
+                Cancel
+              </Button>
+            </div>
+          </Card>
+        </>
+      ) : null}
+
+      {/* Screen 2 — Preparing the Recipe */}
+      {screen === 'preparing' ? (
+        <>
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={handleBackFromPreparing}
+              className="inline-flex items-center gap-2 rounded-xl px-2 py-1.5 text-base font-medium text-espresso hover:text-terracotta"
+            >
+              <ArrowLeft className="h-5 w-5" />
+              Back
+            </button>
+          </div>
+
+          <Card className="space-y-6 p-8 text-center sm:p-12">
+            {preparing ? (
+              <div role="status" className="space-y-4 py-6">
+                <Loader2 className="mx-auto h-12 w-12 animate-spin text-terracotta" />
+                <h1 className="font-serif text-3xl font-semibold text-espresso">
+                  Preparing your recipe...
+                </h1>
+                <p className="text-base text-ink/75">
+                  Please wait a moment while we listen and write down your steps.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-5">
+                <h1 className="font-serif text-3xl font-semibold text-espresso">
+                  Your recording is ready
+                </h1>
+                <p className="mx-auto max-w-lg text-base leading-relaxed text-ink/80">
+                  {preparingFallbackMessage}
+                </p>
+
+                {activePreviewUrl ? (
+                  <div className="mx-auto max-w-md space-y-2 rounded-2xl border border-sand/50 bg-ivory/75 p-4 text-left">
+                    <p className="flex items-center gap-2 text-sm font-semibold text-espresso">
+                      <Volume2 className="h-4 w-4 text-terracotta" />
+                      Listen to Recording
                     </p>
-                  </button>
+                    <audio
+                      controls
+                      src={activePreviewUrl}
+                      aria-label="Recorded recipe audio"
+                      className="w-full"
+                    >
+                      Your browser does not support audio playback.
+                    </audio>
+                  </div>
+                ) : null}
+
+                <div className="flex flex-col items-center gap-5 pt-2">
+                  <Button
+                    variant="primary"
+                    onClick={() => openReviewScreen(true)}
+                    className="min-h-16 w-full max-w-sm rounded-2xl px-8 py-4 text-lg font-semibold sm:text-xl"
+                  >
+                    Add Recipe Details
+                    <ArrowRight className="h-5 w-5" />
+                  </Button>
+
+                  {canTryAutomaticExtraction ? (
+                    <Button
+                      variant="outline"
+                      onClick={() => void runAutomaticPreparation()}
+                      className="min-h-12 w-full max-w-sm rounded-2xl text-base"
+                    >
+                      Try Preparing Again
+                    </Button>
+                  ) : null}
+
+                  <div className="space-y-1.5 pt-2 text-center">
+                    <Link
+                      to="/editor"
+                      className="inline-block text-base font-semibold text-espresso underline decoration-terracotta/60 underline-offset-4 transition-colors hover:text-terracotta sm:text-lg"
+                    >
+                      Skip Recording &amp; Write Recipe
+                    </Link>
+                    <p className="text-base text-ink/75">
+                      Start a recipe without using a voice recording.
+                    </p>
+                  </div>
                 </div>
               </div>
+            )}
+          </Card>
+        </>
+      ) : null}
 
-              {draftTargetMode === 'existing' && editableRecipes.length > 0 ? (
-                <div>
+      {/* Screen 3 — Review Your Recipe */}
+      {screen === 'review' ? (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setSaveError(null);
+                setScreen('record');
+              }}
+              className="inline-flex items-center gap-2 rounded-xl px-2 py-1.5 text-base font-medium text-espresso hover:text-terracotta"
+            >
+              <ArrowLeft className="h-5 w-5" />
+              Back
+            </button>
+          </div>
+
+          {activePreviewUrl ? (
+            <Card className="flex flex-col gap-3 border-sand/50 bg-paper p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-2 text-sm font-semibold text-espresso">
+                <Volume2 className="h-4 w-4 shrink-0 text-terracotta" />
+                <span>Listen to Recording</span>
+              </div>
+              <audio
+                controls
+                src={activePreviewUrl}
+                aria-label="Recorded recipe audio"
+                className="w-full sm:max-w-md"
+              >
+                Your browser does not support audio playback.
+              </audio>
+            </Card>
+          ) : null}
+
+          {saveError ? (
+            <div
+              role="alert"
+              className="flex items-start gap-3 rounded-2xl border border-terracotta/45 bg-terracotta/10 p-4 text-base text-espresso"
+            >
+              <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-terracotta" />
+              <p>{saveError}</p>
+            </div>
+          ) : null}
+
+          <Card className="space-y-8 p-6 sm:p-10">
+            {/* Recipe Name */}
+            <section className="border-b border-sand/40 pb-6">
+              {editingTitle || !draftForm.title.trim() ? (
+                <div className="space-y-3">
                   <label
-                    htmlFor="target-draft-recipe"
-                    className="mb-1.5 block text-sm font-medium text-espresso"
+                    htmlFor="review-recipe-name"
+                    className="block text-base font-semibold text-espresso"
                   >
-                    Select Editable Recipe Draft
+                    Recipe name
                   </label>
-                  <select
-                    id="target-draft-recipe"
-                    value={selectedRecipeId}
-                    onChange={(event) => setSelectedRecipeId(event.target.value)}
-                    disabled={isUploading}
-                    className="w-full rounded-xl border border-sand/50 bg-ivory/80 px-4 py-2.5 text-sm text-espresso focus:border-terracotta focus:outline-none"
-                  >
-                    {editableRecipes.map((draft) => (
-                      <option key={draft.recipe_id} value={draft.recipe_id}>
-                        {draft.title} ({draft.status})
-                      </option>
-                    ))}
-                  </select>
+                  <div className="flex flex-col gap-3 sm:flex-row">
+                    <input
+                      id="review-recipe-name"
+                      type="text"
+                      value={draftForm.title}
+                      onChange={(e) => {
+                        setSaveError(null);
+                        setDraftForm((prev) => ({ ...prev, title: e.target.value }));
+                      }}
+                      placeholder="For example: Dadi's Kali Dal"
+                      className="min-h-14 flex-1 rounded-2xl border border-sand bg-ivory px-4 py-3 font-serif text-2xl text-espresso focus:border-terracotta focus:outline-none"
+                    />
+                    {draftForm.title.trim() ? (
+                      <Button
+                        variant="outline"
+                        onClick={() => setEditingTitle(false)}
+                        className="min-h-14 rounded-2xl px-5 text-base"
+                      >
+                        <Check className="h-4 w-4" />
+                        Done
+                      </Button>
+                    ) : null}
+                  </div>
                 </div>
               ) : (
-                <div>
-                  <label
-                    htmlFor="recording-recipe-title"
-                    className="mb-1.5 block text-sm font-medium text-espresso"
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setEditingTitle(true)}
+                    className="text-left font-serif text-3xl font-semibold text-espresso hover:text-terracotta sm:text-4xl"
                   >
-                    Recipe Title <span className="font-normal text-ink/55">(optional)</span>
-                  </label>
-                  <input
-                    id="recording-recipe-title"
-                    type="text"
-                    value={recipeTitle}
-                    onChange={(e) => setRecipeTitle(e.target.value)}
-                    disabled={isUploading}
-                    placeholder="e.g., Nani's Aam Ka Achar"
-                    className="w-full rounded-xl border border-sand/50 bg-ivory/80 px-4 py-2.5 text-sm text-espresso placeholder:text-ink/45 focus:border-terracotta focus:outline-none"
-                  />
+                    {draftForm.title}
+                  </button>
+                  <Button
+                    variant="outline"
+                    onClick={() => setEditingTitle(true)}
+                    className="rounded-xl px-4 py-2 text-sm"
+                  >
+                    <Edit3 className="h-4 w-4" />
+                    Edit Name
+                  </Button>
                 </div>
               )}
+            </section>
 
-              <div>
-                <p className="mb-2 text-sm font-medium text-espresso">Spoken Language</p>
-                <div className="grid gap-2.5 sm:grid-cols-3">
-                  {RECORDING_LANGUAGES.map((lang) => {
-                    const isSelected = language === lang.value;
+            {/* Ingredients */}
+            <section className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="font-serif text-2xl font-semibold text-espresso">Ingredients</h2>
+                <Button
+                  variant="outline"
+                  onClick={handleAddIngredient}
+                  className="min-h-11 rounded-xl px-4 py-2 text-base"
+                >
+                  <Plus className="h-4 w-4" />
+                  Add Ingredient
+                </Button>
+              </div>
+
+              {draftForm.ingredients.length === 0 ? (
+                <p className="rounded-2xl bg-ivory/80 p-4 text-base text-ink/75">
+                  No ingredients listed yet. Tap &ldquo;Add Ingredient&rdquo; to add one.
+                </p>
+              ) : (
+                <ul className="space-y-3">
+                  {draftForm.ingredients.map((item, idx) => {
+                    const isEditing = editingIngredientIndex === idx;
+                    const displayQty = formatIngredientQuantityForDisplay(item.quantity);
                     return (
-                      <button
-                        key={lang.value}
-                        type="button"
-                        onClick={() => setLanguage(lang.value)}
-                        disabled={isUploading}
-                        className={`rounded-xl border p-3 text-left transition-colors ${
-                          isSelected
-                            ? 'border-terracotta bg-terracotta/10 text-espresso'
-                            : 'border-sand/45 bg-ivory/60 text-ink/75 hover:border-sand'
-                        }`}
+                      <li
+                        key={idx}
+                        className="rounded-2xl border border-sand/50 bg-ivory/75 p-4"
                       >
-                        <p className="text-sm font-semibold">{lang.value}</p>
-                        <p className="mt-0.5 text-xs text-ink/65">{lang.hint}</p>
-                      </button>
+                        {isEditing ? (
+                          <div className="space-y-3">
+                            <div className="grid gap-3 sm:grid-cols-2">
+                              <div>
+                                <label
+                                  htmlFor={`review-ing-name-${idx}`}
+                                  className="block text-sm font-medium text-espresso"
+                                >
+                                  Ingredient
+                                </label>
+                                <input
+                                  id={`review-ing-name-${idx}`}
+                                  type="text"
+                                  value={item.name}
+                                  onChange={(e) => {
+                                    const next = e.target.value;
+                                    setDraftForm((prev) => ({
+                                      ...prev,
+                                      ingredients: prev.ingredients.map((ing, i) =>
+                                        i === idx ? { ...ing, name: next } : ing
+                                      ),
+                                    }));
+                                  }}
+                                  placeholder="For example: Haldi"
+                                  className="mt-1 min-h-12 w-full rounded-xl border border-sand bg-paper px-3.5 py-2.5 text-base text-ink focus:border-terracotta focus:outline-none"
+                                />
+                              </div>
+                              <div>
+                                <label
+                                  htmlFor={`review-ing-qty-${idx}`}
+                                  className="block text-sm font-medium text-espresso"
+                                >
+                                  Amount (optional)
+                                </label>
+                                <input
+                                  id={`review-ing-qty-${idx}`}
+                                  type="text"
+                                  value={item.quantity}
+                                  onChange={(e) => {
+                                    const next = e.target.value;
+                                    setDraftForm((prev) => ({
+                                      ...prev,
+                                      ingredients: prev.ingredients.map((ing, i) =>
+                                        i === idx ? { ...ing, quantity: next } : ing
+                                      ),
+                                    }));
+                                  }}
+                                  placeholder="Optional (e.g., thoda sa)"
+                                  className="mt-1 min-h-12 w-full rounded-xl border border-sand bg-paper px-3.5 py-2.5 text-base text-ink focus:border-terracotta focus:outline-none"
+                                />
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <Button
+                                variant="ghost"
+                                onClick={() => handleRemoveIngredient(idx)}
+                                className="text-sm text-terracotta hover:bg-terracotta/10"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                                Remove Ingredient
+                              </Button>
+                              <Button
+                                variant="outline"
+                                onClick={() => setEditingIngredientIndex(null)}
+                                className="text-sm"
+                              >
+                                <Check className="h-4 w-4" />
+                                Done
+                              </Button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex items-center justify-between gap-3">
+                            <button
+                              type="button"
+                              onClick={() => setEditingIngredientIndex(idx)}
+                              className="flex-1 text-left text-lg text-espresso hover:text-terracotta"
+                            >
+                              <span className="font-medium">
+                                {item.name.trim() || 'Tap to name ingredient'}
+                              </span>
+                              {displayQty ? (
+                                <span className="text-ink/80"> — {displayQty}</span>
+                              ) : null}
+                            </button>
+                            <div className="flex items-center gap-2">
+                              <Button
+                                variant="outline"
+                                onClick={() => setEditingIngredientIndex(idx)}
+                                className="px-3 py-1.5 text-sm"
+                              >
+                                Edit
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                onClick={() => handleRemoveIngredient(idx)}
+                                className="px-3 py-1.5 text-sm text-terracotta hover:bg-terracotta/10"
+                              >
+                                Remove
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+                      </li>
                     );
                   })}
-                </div>
-              </div>
+                </ul>
+              )}
+            </section>
 
-              {contextError ? (
-                <div
-                  role="alert"
-                  className="rounded-xl border border-terracotta/30 bg-terracotta/10 px-4 py-3 text-xs text-espresso"
-                >
-                  {contextError}
-                </div>
-              ) : null}
-
-              <div className="border-t border-sand/30 pt-4">
+            {/* Cooking Instructions */}
+            <section className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="font-serif text-2xl font-semibold text-espresso">
+                  Cooking Instructions
+                </h2>
                 <Button
-                  variant="primary"
-                  onClick={() => void handleUploadAndSave()}
-                  disabled={
-                    !activeAudioFile ||
-                    !activeFamily ||
-                    contextLoading ||
-                    isUploading ||
-                    recorder.status === 'RECORDING' ||
-                    recorder.status === 'PAUSED'
-                  }
-                  className="w-full sm:w-auto"
+                  variant="outline"
+                  onClick={handleAddStep}
+                  className="min-h-11 rounded-xl px-4 py-2 text-base"
                 >
-                  {isUploading ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Upload className="h-4 w-4" />
-                  )}
-                  {uploadPhase === 'creating_draft' && 'Creating Recipe Draft…'}
-                  {uploadPhase === 'uploading' && `Uploading to S3 (${uploadPercent}%)…`}
-                  {uploadPhase === 'confirming' && 'Confirming Upload…'}
-                  {(uploadPhase === 'idle' ||
-                    uploadPhase === 'error' ||
-                    uploadPhase === 'confirmed') &&
-                    (isS3Configured
-                      ? 'Save Recording to Family Cookbook'
-                      : 'Upload Recording (Requires AWS S3)')}
+                  <Plus className="h-4 w-4" />
+                  Add Step
                 </Button>
+              </div>
 
-                {isUploading ? (
-                  <div className="mt-3 space-y-1.5">
-                    <div
-                      role="progressbar"
-                      aria-valuenow={uploadPercent}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      className="h-2 w-full overflow-hidden rounded-full bg-sand/30"
-                    >
-                      <div
-                        className="h-full bg-terracotta transition-all"
-                        style={{ width: `${uploadPercent}%` }}
-                      />
-                    </div>
-                    <p className="text-xs text-ink/70">
-                      {uploadPhase === 'creating_draft' && 'Preparing recipe draft…'}
-                      {uploadPhase === 'uploading' && `Uploading encrypted audio (${uploadPercent}%)…`}
-                      {uploadPhase === 'confirming' &&
-                        'Verifying uploaded audio object and linking it to the recipe…'}
-                    </p>
-                  </div>
-                ) : null}
-
-                {uploadError ? (
-                  <div
-                    role="alert"
-                    className="mt-4 flex items-start gap-2.5 rounded-xl border border-terracotta/40 bg-terracotta/10 px-4 py-3 text-sm text-espresso"
-                  >
-                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-terracotta" />
-                    <div>
-                      <p className="font-medium">Upload did not complete</p>
-                      <p className="mt-0.5 text-xs text-ink/80">{uploadError}</p>
-                    </div>
-                  </div>
-                ) : null}
-
-                {uploadPhase === 'confirmed' && confirmedRecording ? (
-                  <div
-                    role="status"
-                    className="mt-4 rounded-xl border border-sage/45 bg-sage/10 p-4 text-sm text-espresso"
-                  >
-                    <div className="flex items-start gap-2.5">
-                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-sage" />
-                      <div className="w-full space-y-2">
-                        <p className="font-semibold">
-                          Recording saved and confirmed ({confirmedRecording.original_filename})
-                        </p>
-                        <p className="text-xs text-ink/75">
-                          Your voice recording is securely stored and linked to the recipe. You can
-                          generate a transcript with Amazon Transcribe below while keeping your
-                          original audio intact (AI recipe structuring with Bedrock is reserved for
-                          the next phase).
-                        </p>
-                        <AudioTranscriptionPanel
-                          audioId={confirmedRecording.audio_id}
-                          defaultSpokenLanguage={language}
-                        />
-                        {confirmedRecipeId ? (
-                          <div className="flex flex-wrap gap-2 pt-2">
-                            <Link to={`/recipes/${confirmedRecipeId}`}>
-                              <Button variant="primary">
-                                View Recipe &amp; Playback
-                                <ArrowRight className="h-4 w-4" />
+              {draftForm.instructions.length === 0 ? (
+                <p className="rounded-2xl bg-ivory/80 p-4 text-base text-ink/75">
+                  No cooking steps added yet. Tap &ldquo;Add Step&rdquo; to add one.
+                </p>
+              ) : (
+                <ol className="space-y-3">
+                  {draftForm.instructions.map((step, idx) => {
+                    const isEditing = editingStepIndex === idx;
+                    return (
+                      <li
+                        key={step.stepNumber}
+                        className="rounded-2xl border border-sand/50 bg-ivory/75 p-4"
+                      >
+                        {isEditing ? (
+                          <div className="space-y-3">
+                            <label
+                              htmlFor={`review-step-${idx}`}
+                              className="block text-sm font-medium text-espresso"
+                            >
+                              Step {step.stepNumber}
+                            </label>
+                            <textarea
+                              id={`review-step-${idx}`}
+                              rows={3}
+                              value={step.instruction}
+                              onChange={(e) => {
+                                const next = e.target.value;
+                                setDraftForm((prev) => ({
+                                  ...prev,
+                                  instructions: prev.instructions.map((s, i) =>
+                                    i === idx ? { ...s, instruction: next } : s
+                                  ),
+                                }));
+                              }}
+                              placeholder="Describe this cooking step..."
+                              className="w-full rounded-xl border border-sand bg-paper px-3.5 py-2.5 text-base text-ink focus:border-terracotta focus:outline-none"
+                            />
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <Button
+                                variant="ghost"
+                                onClick={() => handleRemoveStep(idx)}
+                                className="text-sm text-terracotta hover:bg-terracotta/10"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                                Remove Step
                               </Button>
-                            </Link>
-                            <Link to={`/recipes/${confirmedRecipeId}/edit`}>
-                              <Button variant="outline">Open in Recipe Editor</Button>
-                            </Link>
+                              <Button
+                                variant="outline"
+                                onClick={() => setEditingStepIndex(null)}
+                                className="text-sm"
+                              >
+                                <Check className="h-4 w-4" />
+                                Done
+                              </Button>
+                            </div>
                           </div>
-                        ) : null}
-                      </div>
-                    </div>
+                        ) : (
+                          <div className="flex items-start justify-between gap-3">
+                            <button
+                              type="button"
+                              onClick={() => setEditingStepIndex(idx)}
+                              className="flex flex-1 items-start gap-3 text-left text-lg leading-relaxed text-espresso hover:text-terracotta"
+                            >
+                              <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-sand bg-paper font-serif text-base font-semibold text-espresso">
+                                {step.stepNumber}
+                              </span>
+                              <span>
+                                {step.instruction.trim() || 'Tap to write this cooking step'}
+                              </span>
+                            </button>
+                            <div className="flex shrink-0 items-center gap-2">
+                              <Button
+                                variant="outline"
+                                onClick={() => setEditingStepIndex(idx)}
+                                className="px-3 py-1.5 text-sm"
+                              >
+                                Edit
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                onClick={() => handleRemoveStep(idx)}
+                                className="px-3 py-1.5 text-sm text-terracotta hover:bg-terracotta/10"
+                              >
+                                Remove
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
+            </section>
+
+            {/* Dadi's special tips or story — shown when present or when adding an optional story */}
+            {showStorySection || editingStory ? (
+              <section className="space-y-3 border-t border-sand/40 pt-6">
+                <div className="flex items-center justify-between gap-3">
+                  <h2 className="font-serif text-2xl font-semibold text-espresso">
+                    Dadi&apos;s Special Tips &amp; Story
+                  </h2>
+                  {!editingStory ? (
+                    <Button
+                      variant="outline"
+                      onClick={() => {
+                        if (!draftForm.familyStory.trim() && cookingTips.length > 0) {
+                          setDraftForm((prev) => ({
+                            ...prev,
+                            familyStory: cookingTips.join(' '),
+                          }));
+                        }
+                        setEditingStory(true);
+                      }}
+                      className="px-3 py-1.5 text-sm"
+                    >
+                      Edit
+                    </Button>
+                  ) : null}
+                </div>
+
+                {editingStory ? (
+                  <div className="space-y-3">
+                    <label
+                      htmlFor="review-family-story"
+                      className="block text-sm font-medium text-espresso"
+                    >
+                      Family story or tip (optional)
+                    </label>
+                    <textarea
+                      id="review-family-story"
+                      rows={3}
+                      value={draftForm.familyStory}
+                      onChange={(e) =>
+                        setDraftForm((prev) => ({ ...prev, familyStory: e.target.value }))
+                      }
+                      placeholder="When does your family enjoy this dish, or any special tip?"
+                      className="w-full rounded-xl border border-sand bg-ivory px-4 py-3 text-base text-ink focus:border-terracotta focus:outline-none"
+                    />
+                    <Button
+                      variant="outline"
+                      onClick={() => setEditingStory(false)}
+                      className="text-sm"
+                    >
+                      <Check className="h-4 w-4" />
+                      Done
+                    </Button>
                   </div>
-                ) : null}
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!draftForm.familyStory.trim() && cookingTips.length > 0) {
+                        setDraftForm((prev) => ({
+                          ...prev,
+                          familyStory: cookingTips.join(' '),
+                        }));
+                      }
+                      setEditingStory(true);
+                    }}
+                    className="block w-full rounded-2xl border border-sand/50 bg-ivory/75 p-4 text-left font-serif text-lg italic leading-relaxed text-espresso hover:border-terracotta/50"
+                  >
+                    &ldquo;{displayedStoryText}&rdquo;
+                  </button>
+                )}
+              </section>
+            ) : (
+              <div className="border-t border-sand/40 pt-5">
+                <Button
+                  variant="outline"
+                  onClick={() => setEditingStory(true)}
+                  className="min-h-11 rounded-xl px-4 py-2 text-base"
+                >
+                  <Plus className="h-4 w-4" />
+                  Add Family Story (Optional)
+                </Button>
               </div>
+            )}
+
+            {/* Prominent single Save Recipe button */}
+            <div className="border-t border-sand/40 pt-6">
+              <Button
+                variant="primary"
+                disabled={saving}
+                onClick={() => void handleSaveRecipe()}
+                className="min-h-16 w-full rounded-2xl px-8 py-4 text-lg font-semibold sm:text-xl"
+              >
+                {saving ? (
+                  <Loader2 className="h-5 w-5 animate-spin" />
+                ) : (
+                  <Save className="h-5 w-5" />
+                )}
+                {saving ? 'Saving Recipe...' : 'Save Recipe'}
+              </Button>
             </div>
           </Card>
-        </div>
+        </>
+      ) : null}
 
-        <aside className="space-y-6 lg:col-span-5">
-          <Card>
-            <h2 className="font-serif text-xl font-semibold text-espresso">
-              How Preservation Works
-            </h2>
-            <ol className="mt-4 space-y-4 text-sm text-ink/80">
-              <li className="flex gap-3">
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-terracotta/15 text-xs font-semibold text-terracotta">
-                  1
-                </span>
-                <div>
-                  <p className="font-medium text-espresso">Capture the voice</p>
-                  <p className="mt-0.5 text-xs leading-relaxed text-ink/65">
-                    Record directly with your device microphone or upload an existing family voice
-                    memo in {language}.
-                  </p>
-                </div>
-              </li>
-              <li className="flex gap-3">
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-terracotta/15 text-xs font-semibold text-terracotta">
-                  2
-                </span>
-                <div>
-                  <p className="font-medium text-espresso">Private family storage</p>
-                  <p className="mt-0.5 text-xs leading-relaxed text-ink/65">
-                    Once S3 is configured, your audio uploads directly over a short-lived presigned
-                    URL and is verified before linking to your recipe draft.
-                  </p>
-                </div>
-              </li>
-              <li className="flex gap-3">
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-terracotta/15 text-xs font-semibold text-terracotta">
-                  3
-                </span>
-                <div>
-                  <p className="font-medium text-espresso">AI transcription (next phase)</p>
-                  <p className="mt-0.5 text-xs leading-relaxed text-ink/65">
-                    Amazon Transcribe &amp; Bedrock will extract recipes in a future phase while
-                    keeping vague phrases like “andaaz se” intact.
-                  </p>
-                </div>
-              </li>
-            </ol>
-          </Card>
+      {/* Screen 4 — Saved Confirmation */}
+      {screen === 'saved' && savedRecipe ? (
+        <Card className="space-y-6 p-8 text-center sm:p-12" role="status">
+          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-sage-light text-sage">
+            <CheckCircle2 className="h-9 w-9" />
+          </div>
+          <div className="space-y-2">
+            <h1 className="font-serif text-3xl font-semibold text-espresso">
+              Your recipe has been saved to the family cookbook!
+            </h1>
+            <p className="text-lg text-ink/80">&ldquo;{savedRecipe.title}&rdquo;</p>
+          </div>
 
-          <Card>
-            <h3 className="font-serif text-lg font-semibold text-espresso">
-              Active Recording Status
-            </h3>
-            <div className="mt-3 space-y-2 rounded-xl border border-sand/35 bg-ivory/75 p-4 text-xs text-ink/75">
-              <div className="flex items-center justify-between">
-                <span>Family kitchen</span>
-                <span className="font-medium text-espresso">
-                  {activeFamily?.family_name ?? (contextLoading ? 'Loading…' : 'Unavailable')}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span>Recorder state</span>
-                <span className="font-medium text-espresso">{recorder.status}</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span>Selected language</span>
-                <span className="font-medium text-espresso">{language}</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span>Cloud upload status</span>
-                <span className="font-medium text-espresso">
-                  {uploadPhase === 'confirmed'
-                    ? 'Confirmed'
-                    : isS3Configured
-                      ? 'Ready for S3'
-                      : 'Local preview only'}
-                </span>
-              </div>
-            </div>
-          </Card>
-        </aside>
-      </div>
+          <div className="flex flex-col items-center gap-3 pt-2">
+            <Link to="/cookbook" className="w-full max-w-sm">
+              <Button variant="primary" className="min-h-14 w-full rounded-2xl text-lg font-semibold">
+                <BookOpen className="h-5 w-5" />
+                View Family Cookbook
+              </Button>
+            </Link>
+            <Link to={`/recipes/${savedRecipe.recipe_id}`} className="w-full max-w-sm">
+              <Button variant="outline" className="min-h-12 w-full rounded-2xl text-base">
+                See Saved Recipe
+              </Button>
+            </Link>
+            <Button
+              variant="ghost"
+              onClick={handleResetAll}
+              className="min-h-12 w-full max-w-sm rounded-2xl text-base"
+            >
+              Save Another Recipe
+            </Button>
+          </div>
+        </Card>
+      ) : null}
     </div>
   );
 }
