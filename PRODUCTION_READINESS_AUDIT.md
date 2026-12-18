@@ -82,6 +82,7 @@ All Critical and High-priority code, database-migration, authentication, securit
 - `PENDING_AUDIO_CLEANUP_HOURS=24`
 - `TRANSCRIBE_ENABLED=false` (set `true` only after AWS Budget alarms)
 - `BEDROCK_ENABLED=false` & `BEDROCK_MODEL_ID=` (set only after AWS Budget alarms)
+- `GEMINI_ENABLED=false`, `GEMINI_API_KEY=`, `GEMINI_MODEL_ID=gemini-3.8-flash`, `GEMINI_MAX_AUDIO_SIZE_BYTES=15728640`, `RATE_LIMIT_GEMINI_PER_MINUTE=6`, `GEMINI_DAILY_QUOTA_PER_USER=50` (optional free-tier Google Gemini direct audio extraction; obtain API key at `https://aistudio.google.com/apikey` without billing and verify availability via `GET /api/v1/audio/ai-model-check`)
 
 ### Frontend (Build-Time Vite Variables)
 - `VITE_API_BASE_URL=https://<your-backend-domain>/api/v1`

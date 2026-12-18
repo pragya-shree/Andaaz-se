@@ -11,7 +11,14 @@ import * as audioService from '@/services/audioService';
 import * as devAuth from '@/services/devAuth';
 import * as familyService from '@/services/familyService';
 import * as recipeService from '@/services/recipeService';
-import { ApiFamily, ApiRecipe, AudioRecordingResponse, DevBootstrapResponse } from '@/types/api';
+import {
+  ApiFamily,
+  ApiRecipe,
+  AudioRecordingResponse,
+  DevBootstrapResponse,
+  RecipeExtractionJobResponse,
+  TranscriptionJobResponse,
+} from '@/types/api';
 
 vi.mock('@/hooks/useApiHealth', () => ({
   useApiHealth: vi.fn(),
@@ -36,6 +43,7 @@ vi.mock('@/services/recipeService', () => ({
   createRecipe: vi.fn(),
   listRecipes: vi.fn(),
   getRecipe: vi.fn(),
+  updateRecipe: vi.fn(),
 }));
 
 vi.mock('@/services/audioService', () => ({
@@ -134,20 +142,64 @@ describe('RecordRecipePage and RecipeDetailsPage audio flows', () => {
     vi.restoreAllMocks();
   });
 
-  it('shows honest local preview notice when S3 is not configured and handles 503 upload failure', async () => {
+  it('shows minimal grandmother-first Screen 1 without AWS jargon and offers honest fallback when cloud AI is unavailable', async () => {
     const user = userEvent.setup();
     vi.mocked(useApiHealthModule.useApiHealth).mockReturnValue({
       health: {
         status: 'ok',
         service: 'andaaz-se-api',
-        environment: 'development',
-        aws_mode: 'local-foundation',
+        environment: 'production',
+        aws_mode: 'local-jwt-auth',
       },
       loading: false,
       error: null,
     });
-    vi.mocked(recipeService.createRecipe).mockResolvedValue(makeRecipe());
-    vi.mocked(audioService.uploadAndConfirmRecipeAudio).mockRejectedValue(
+
+    render(
+      <MemoryRouter>
+        <RecordRecipePage />
+      </MemoryRouter>
+    );
+
+    expect(
+      await screen.findByRole('heading', { name: "Let's save a family recipe" })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('Tell us how you make it. Take your time.')
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Hindi' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Hinglish' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'English' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('link', { name: /back to recipe options/i })
+    ).toHaveAttribute('href', '/add-recipe');
+    expect(screen.queryByText(/aws s3/i)).not.toBeInTheDocument();
+
+    const fileInput = screen.getByLabelText(/or choose a saved audio recording/i);
+    await user.upload(
+      fileInput,
+      new File(['voice-bytes'], 'dadi-memo.mp3', { type: 'audio/mpeg' })
+    );
+
+    expect(screen.getByRole('button', { name: /listen to recording/i })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^continue$/i }));
+
+    expect(
+      await screen.findByText(/automatic recipe writing is not turned on right now/i)
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^add recipe details$/i })).toBeInTheDocument();
+    expect(
+      screen.getByRole('link', { name: /skip recording & write recipe/i })
+    ).toHaveAttribute('href', '/editor');
+    expect(
+      screen.getByText('Start a recipe without using a voice recording.')
+    ).toBeInTheDocument();
+    expect(recipeService.createRecipe).not.toHaveBeenCalled();
+  });
+
+  it('shows Preparing your recipe..., handles 503 failure honestly, and preserves recording for manual fallback', async () => {
+    const user = userEvent.setup();
+    vi.mocked(audioService.uploadAndConfirmRecipeAudio).mockRejectedValueOnce(
       new ApiError('AWS S3 audio storage is not configured.', 503)
     );
 
@@ -157,145 +209,22 @@ describe('RecordRecipePage and RecipeDetailsPage audio flows', () => {
       </MemoryRouter>
     );
 
-    expect(
-      await screen.findByText(/local browser preview mode \(aws s3 is not configured\)/i)
-    ).toBeInTheDocument();
-
-    const fileInput = screen.getByLabelText(/or upload an existing audio recording/i);
-    const audioFile = new File(['voice-bytes'], 'dadi-memo.mp3', { type: 'audio/mpeg' });
-    await user.upload(fileInput, audioFile);
-
-    expect(await screen.findByText(/local audio preview \(not yet saved to cloud\)/i)).toBeInTheDocument();
-
-    const uploadButton = screen.getByRole('button', {
-      name: /upload recording \(requires aws s3\)/i,
-    });
-    await waitFor(() => expect(uploadButton).toBeEnabled());
-    await user.click(uploadButton);
-
-    expect(await screen.findByText(/upload did not complete/i)).toBeInTheDocument();
-    expect(
-      screen.getByText(/aws s3 audio storage is not configured on the backend yet/i)
-    ).toBeInTheDocument();
-    expect(screen.queryByText(/recording saved and confirmed/i)).not.toBeInTheDocument();
-  });
-
-  it('creates draft, uploads recording with progress, confirms upload, and prevents duplicate submission', async () => {
-    const user = userEvent.setup();
-    vi.mocked(recipeService.createRecipe).mockResolvedValue(
-      makeRecipe({ recipe_id: 'rec-saved-1', title: 'Nani Ka Achar' })
+    await screen.findByRole('heading', { name: "Let's save a family recipe" });
+    const fileInput = screen.getByLabelText(/or choose a saved audio recording/i);
+    await user.upload(
+      fileInput,
+      new File(['voice-bytes'], 'dadi-memo.mp3', { type: 'audio/mpeg' })
     );
 
-    let resolveUpload!: (value: AudioRecordingResponse) => void;
-    vi.mocked(audioService.uploadAndConfirmRecipeAudio).mockImplementation(
-      ({ onProgress }) => {
-        onProgress?.({ loaded: 50, total: 100, percent: 50 });
-        return new Promise((resolve) => {
-          resolveUpload = resolve;
-        });
-      }
-    );
-
-    render(
-      <MemoryRouter>
-        <RecordRecipePage />
-      </MemoryRouter>
-    );
-
-    const titleInput = screen.getByLabelText(/recipe title/i);
-    await user.type(titleInput, 'Nani Ka Achar');
-
-    const fileInput = screen.getByLabelText(/or upload an existing audio recording/i);
-    const audioFile = new File(['voice-bytes'], 'achar.mp3', { type: 'audio/mpeg' });
-    await user.upload(fileInput, audioFile);
-
-    const saveButton = screen.getByRole('button', {
-      name: /save recording to family cookbook/i,
-    });
-    await waitFor(() => expect(saveButton).toBeEnabled());
-
-    await user.click(saveButton);
-    // Attempt a duplicate click while the upload is still pending.
-    await user.click(saveButton);
-
-    expect(recipeService.createRecipe).toHaveBeenCalledTimes(1);
-    expect(recipeService.createRecipe).toHaveBeenCalledWith({
-      family_id: 'fam-1',
-      title: 'Nani Ka Achar',
-      original_language: 'Hinglish',
-      ingredients: [],
-      instructions: [],
-    });
-    expect(audioService.uploadAndConfirmRecipeAudio).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '50');
-
-    resolveUpload({
-      audio_id: 'aud-99',
-      family_id: 'fam-1',
-      uploader_id: 'user-owner-1',
-      recipe_id: 'rec-saved-1',
-      original_filename: 'achar.mp3',
-      content_type: 'audio/mpeg',
-      declared_size_bytes: 11,
-      verified_size_bytes: 11,
-      status: 'CONFIRMED',
-      created_at: '2026-12-17T00:00:00Z',
-      confirmed_at: '2026-12-17T00:01:00Z',
-    });
+    await user.click(screen.getByRole('button', { name: /^continue$/i }));
 
     expect(
-      await screen.findByText(/recording saved and confirmed \(achar\.mp3\)/i)
+      await screen.findByText(/automatic recipe writing is not available right now/i)
     ).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /view recipe & playback/i })).toHaveAttribute(
-      'href',
-      '/recipes/rec-saved-1'
-    );
+    expect(screen.getByLabelText('audio', { exact: false })).toBeInTheDocument();
   });
 
-  it('reuses already created draft when upload fails and user retries', async () => {
-    const user = userEvent.setup();
-    vi.mocked(recipeService.createRecipe).mockResolvedValue(makeRecipe({ recipe_id: 'rec-retry-1' }));
-    vi.mocked(audioService.uploadAndConfirmRecipeAudio)
-      .mockRejectedValueOnce(new Error('S3 upload failed with HTTP 403.'))
-      .mockResolvedValueOnce({
-        audio_id: 'aud-retry-1',
-        family_id: 'fam-1',
-        uploader_id: 'user-owner-1',
-        recipe_id: 'rec-retry-1',
-        original_filename: 'retry.wav',
-        content_type: 'audio/wav',
-        declared_size_bytes: 5,
-        verified_size_bytes: 5,
-        status: 'CONFIRMED',
-        created_at: '2026-12-17T00:00:00Z',
-        confirmed_at: '2026-12-17T00:01:00Z',
-      });
-
-    render(
-      <MemoryRouter>
-        <RecordRecipePage />
-      </MemoryRouter>
-    );
-
-    const fileInput = screen.getByLabelText(/or upload an existing audio recording/i);
-    await user.upload(fileInput, new File(['audio'], 'retry.wav', { type: 'audio/wav' }));
-
-    const saveButton = screen.getByRole('button', {
-      name: /save recording to family cookbook/i,
-    });
-    await waitFor(() => expect(saveButton).toBeEnabled());
-    await user.click(saveButton);
-
-    expect(await screen.findByText(/s3 upload failed with http 403/i)).toBeInTheDocument();
-
-    await user.click(saveButton);
-
-    expect(await screen.findByText(/recording saved and confirmed \(retry\.wav\)/i)).toBeInTheDocument();
-    expect(recipeService.createRecipe).toHaveBeenCalledTimes(1);
-    expect(audioService.uploadAndConfirmRecipeAudio).toHaveBeenCalledTimes(2);
-  });
-
-  it('uploads a completed live recording from useAudioRecorder', async () => {
+  it('automatically uploads, transcribes, extracts, and transitions to Review Your Recipe', async () => {
     const user = userEvent.setup();
     const recorded = new File(['mic-bytes'], 'kheer.webm', { type: 'audio/webm' });
 
@@ -313,12 +242,112 @@ describe('RecordRecipePage and RecipeDetailsPage audio flows', () => {
       stopRecording: vi.fn(),
       resetRecording: vi.fn(),
     });
-    vi.mocked(recipeService.createRecipe).mockResolvedValue(makeRecipe({ recipe_id: 'rec-mic-1' }));
-    vi.mocked(audioService.uploadAndConfirmRecipeAudio).mockResolvedValue({
+
+    let resolveUpload!: (value: AudioRecordingResponse) => void;
+    vi.mocked(audioService.uploadAndConfirmRecipeAudio).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveUpload = resolve;
+        })
+    );
+    const completedTranscription: TranscriptionJobResponse = {
+      job_id: 'job-1',
+      audio_id: 'aud-mic-1',
+      recipe_id: null,
+      status: 'COMPLETED',
+      language_code: 'hi-IN',
+      detected_language: 'hi-IN',
+      transcript_text: 'Doodh mein thoda sa kesar daal kar pakaayein.',
+      error_message: null,
+      created_at: '2026-12-18T00:00:00Z',
+      started_at: '2026-12-18T00:00:00Z',
+      completed_at: '2026-12-18T00:00:05Z',
+      updated_at: '2026-12-18T00:00:05Z',
+    };
+    const completedExtraction: RecipeExtractionJobResponse = {
+      extraction_id: 'ext-1',
+      audio_id: 'aud-mic-1',
+      transcription_job_id: 'job-1',
+      recipe_id: 'rec-mic-1',
+      model_id: 'anthropic.claude-3-5-sonnet',
+      status: 'COMPLETED',
+      structured_recipe: {
+        title: 'Kesar Kheer',
+        description: null,
+        family_story: 'Made on every festival morning.',
+        category: null,
+        preparation_time: null,
+        cooking_time: null,
+        servings: null,
+        ingredients: [
+          {
+            name: 'Saffron',
+            quantity: 'thoda sa',
+            original_phrase: 'thoda sa kesar',
+            certainty: 'INFERRED',
+          },
+        ],
+        instructions: [{ step_number: 1, instruction: 'Simmer milk with saffron.' }],
+        cooking_tips: [],
+      },
+      requires_human_review: true,
+      error_message: null,
+      created_at: '2026-12-18T00:00:10Z',
+      started_at: '2026-12-18T00:00:10Z',
+      completed_at: '2026-12-18T00:00:15Z',
+      updated_at: '2026-12-18T00:00:15Z',
+    };
+
+    vi.mocked(audioService.startAudioTranscription).mockResolvedValueOnce(
+      completedTranscription
+    );
+    vi.mocked(audioService.extractRecipeFromAudio).mockResolvedValueOnce(completedExtraction);
+    vi.mocked(recipeService.getRecipe).mockResolvedValueOnce(
+      makeRecipe({
+        recipe_id: 'rec-mic-1',
+        title: 'Kesar Kheer',
+        family_story: 'Made on every festival morning.',
+        original_transcript: completedTranscription.transcript_text,
+        ingredients: [
+          {
+            ingredient_id: 'ing-1',
+            recipe_id: 'rec-mic-1',
+            name: 'Saffron',
+            quantity: 'thoda sa',
+            original_phrase: 'thoda sa kesar',
+            certainty: 'INFERRED',
+            display_order: 0,
+          },
+        ],
+        instructions: [
+          {
+            instruction_id: 'step-1',
+            recipe_id: 'rec-mic-1',
+            step_number: 1,
+            instruction: 'Simmer milk with saffron.',
+          },
+        ],
+      })
+    );
+
+    render(
+      <MemoryRouter>
+        <RecordRecipePage />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText(/recording ready \(00:12\)/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^continue$/i }));
+
+    expect(
+      await screen.findByRole('heading', { name: 'Preparing your recipe...' })
+    ).toBeInTheDocument();
+
+    resolveUpload({
       audio_id: 'aud-mic-1',
       family_id: 'fam-1',
       uploader_id: 'user-owner-1',
-      recipe_id: 'rec-mic-1',
+      recipe_id: null,
       original_filename: 'kheer.webm',
       content_type: 'audio/webm',
       declared_size_bytes: 9,
@@ -328,22 +357,39 @@ describe('RecordRecipePage and RecipeDetailsPage audio flows', () => {
       confirmed_at: '2026-12-17T00:01:00Z',
     });
 
+    expect(await screen.findByRole('button', { name: 'Kesar Kheer' })).toBeInTheDocument();
+    expect(screen.getByText('Saffron')).toBeInTheDocument();
+    expect(screen.getByText(/Simmer milk with saffron\./)).toBeInTheDocument();
+    expect(screen.getByText(/Made on every festival morning\./)).toBeInTheDocument();
+    // Technical certainty labels must not clutter the grandmother review screen
+    expect(screen.queryByText('INFERRED')).not.toBeInTheDocument();
+  });
+
+  it('shows recording indicator and large Stop Recording button while recording', async () => {
+    vi.spyOn(useAudioRecorderModule, 'useAudioRecorder').mockReturnValue({
+      isSupported: true,
+      status: 'RECORDING',
+      permissionState: 'granted',
+      durationSeconds: 7,
+      recordedFile: null,
+      previewUrl: null,
+      error: null,
+      startRecording: vi.fn(),
+      pauseRecording: vi.fn(),
+      resumeRecording: vi.fn(),
+      stopRecording: vi.fn(),
+      resetRecording: vi.fn(),
+    });
+
     render(
       <MemoryRouter>
         <RecordRecipePage />
       </MemoryRouter>
     );
 
-    expect(screen.getByText('00:12')).toBeInTheDocument();
-    expect(screen.getByText(/kheer\.webm/i)).toBeInTheDocument();
-
-    const saveButton = screen.getByRole('button', {
-      name: /save recording to family cookbook/i,
-    });
-    await waitFor(() => expect(saveButton).toBeEnabled());
-    await user.click(saveButton);
-
-    expect(await screen.findByText(/recording saved and confirmed \(kheer\.webm\)/i)).toBeInTheDocument();
+    expect(await screen.findByText('Recording...')).toBeInTheDocument();
+    expect(screen.getByText('00:07')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /stop recording/i })).toBeInTheDocument();
   });
 
   it('requests authorized playback URL on RecipeDetailsPage and handles expired playback links', async () => {
@@ -386,7 +432,6 @@ describe('RecordRecipePage and RecipeDetailsPage audio flows', () => {
     expect(audioService.getAudioPlaybackUrl).toHaveBeenCalledWith('aud-42');
     expect(screen.queryByText(/audio:\/\/aud-42/i)).not.toBeInTheDocument();
 
-    // Simulate expired playback URL error from <audio> element.
     const audioEl = container.querySelector('audio');
     expect(audioEl).not.toBeNull();
     fireEvent.error(audioEl!);

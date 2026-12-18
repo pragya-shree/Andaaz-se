@@ -646,3 +646,102 @@ def test_database_rollback_on_failed_nested_update(
     assert after["title"] == "Rollback Dish"
     assert [ing["name"] for ing in after["ingredients"]] == ["Salt", "White Butter"]
     assert [step["step_number"] for step in after["instructions"]] == [1, 2]
+
+
+def test_draft_and_recorded_recipe_persist_without_aws_and_appear_in_cookbook(
+    recipe_test_env: tuple[TestClient, sessionmaker[Session], dict[str, User], dict[str, Family]],
+) -> None:
+    client, _, users, families = recipe_test_env
+    owner = users["owner"]
+    member_a = users["member_a"]
+    member_b = users["member_b"]
+    mehta = families["mehta"]
+
+    # Confirm S3/Transcribe/Bedrock are not required to create or update recipe drafts
+    health = client.get("/api/v1/health").json()
+    assert health["aws_mode"] == "local-foundation"
+
+    create_res = client.post(
+        "/api/v1/recipes",
+        json={
+            "family_id": mehta.family_id,
+            "title": "Dadi's Besan Ladoo",
+            "description": "Recorded locally without AWS S3/Bedrock.",
+            "category": "   ",
+            "original_language": "Hinglish",
+            "original_transcript": "Ek katori besan aur andaaz se ghee bhunno.",
+            "ingredients": [
+                {
+                    "name": "Besan",
+                    "quantity": "1 katori",
+                    "original_phrase": "ek katori besan",
+                    "certainty": "EXPLICIT",
+                    "display_order": 0,
+                },
+                {
+                    "name": "Ghee",
+                    "quantity": "andaaz se",
+                    "original_phrase": "andaaz se ghee",
+                    "certainty": "INFERRED",
+                    "display_order": 1,
+                },
+                {
+                    "name": "Cardamom",
+                    "quantity": "thoda sa",
+                    "original_phrase": "thoda sa",
+                    "certainty": "UNKNOWN",
+                    "display_order": 2,
+                },
+            ],
+            "instructions": [
+                {"step_number": 1, "instruction": "Roast besan slowly in ghee."},
+            ],
+        },
+        headers=_headers(member_a),
+    )
+    assert create_res.status_code == 201
+    created = create_res.json()
+    assert created["status"] == "DRAFT"
+    assert created["family_id"] == mehta.family_id
+    assert created["contributor_id"] == member_a.user_id
+    assert created["category"] is None
+    assert [i["certainty"] for i in created["ingredients"]] == [
+        "EXPLICIT",
+        "INFERRED",
+        "UNKNOWN",
+    ]
+
+    # Updating the draft preserves DRAFT status, family ownership, and contributor attribution
+    patch_res = client.patch(
+        f"/api/v1/recipes/{created['recipe_id']}",
+        json={
+            "title": "Dadi's Festive Besan Ladoo",
+            "category": "Sweets & Desserts",
+        },
+        headers=_headers(member_a),
+    )
+    assert patch_res.status_code == 200
+    updated = patch_res.json()
+    assert updated["status"] == "DRAFT"
+    assert updated["title"] == "Dadi's Festive Besan Ladoo"
+    assert updated["category"] == "Sweets & Desserts"
+    assert updated["contributor_id"] == member_a.user_id
+
+    # Saved DRAFT appears in contributor's and family owner's cookbook, hidden from other members
+    member_a_list = client.get(
+        f"/api/v1/recipes?family_id={mehta.family_id}",
+        headers=_headers(member_a),
+    ).json()
+    assert [item["recipe_id"] for item in member_a_list["items"]] == [created["recipe_id"]]
+
+    owner_list = client.get(
+        f"/api/v1/recipes?family_id={mehta.family_id}",
+        headers=_headers(owner),
+    ).json()
+    assert [item["recipe_id"] for item in owner_list["items"]] == [created["recipe_id"]]
+
+    member_b_list = client.get(
+        f"/api/v1/recipes?family_id={mehta.family_id}",
+        headers=_headers(member_b),
+    ).json()
+    assert member_b_list["items"] == []

@@ -117,6 +117,12 @@
   - Updated `validate_production_settings()` (`backend/app/core/config.py`) so `JWT_SECRET_KEY` (at least 32 non-placeholder characters) satisfies `APP_ENV=production` without requiring Cognito, while keeping AWS S3, Transcribe, and Bedrock optional/disabled.
   - Updated frontend auth mode & session layer (`cognitoConfig.ts`, `authSession.ts`, `devAuth.ts`, `api.ts`, `ProtectedRoute.tsx`, `LoginPage.tsx`, `ProfileSettingsPage.tsx`) for `'local'` email/password registration, sign-in, password change, and token expiry/401 handling, verified by `backend/tests/test_local_auth.py` and `frontend/src/services/localAuth.test.tsx`.
 
+- **Simplified Grandmother-First Record Recipe & Write a Recipe Experience (2026-12-18):**
+  - Redesigned `frontend/src/pages/RecordRecipePage.tsx` around a calm 3-screen `Speak -> AI Organizes -> Review -> Save` flow (`"Let's save a family recipe"`, `Hindi`/`Hinglish`/`English`, large `Start Recording` / `Stop Recording`, `Listen to Recording` & `Continue`, `"Preparing your recipe..."` automatic cloud processing or honest plain-language fallback without AWS jargon, clean cookbook-style review with inline tap-to-edit for recipe name, ingredients, cooking steps, and conditional Dadi's tips/story, and one prominent `Save Recipe` button preventing duplicate or empty saves).
+  - Simplified `frontend/src/pages/RecipeEditorPage.tsx` create mode (`/editor` — `"Write a Recipe"`) to Recipe name, Ingredients (one at a time, optional amount), Cooking instructions (one at a time), and optional family story while preserving full edit/approve/publish workflows at `/recipes/:recipeId/edit`.
+  - Updated `frontend/src/services/recipeHelpers.ts` (`UNSPECIFIED_INGREDIENT_QUANTITY`, `isUnspecifiedQuantity`, `formatIngredientQuantityForDisplay`) and `frontend/src/pages/RecipeDetailsPage.tsx` so missing quantities remain unspecified rather than invented or required, while preserving `certainty` and `original_transcript` internally.
+  - Normalized whitespace-only `category` values to `None` in `backend/app/modules/recipes/service.py`.
+
 ## Files Created or Modified
 
 - `.gitignore`
@@ -124,9 +130,9 @@
 - `frontend/package.json`, `frontend/.env.example`, `frontend/index.html`, `frontend/public/_redirects`, `frontend/vite.config.ts`, `frontend/vitest.config.ts`, `frontend/tsconfig.json`, `frontend/tsconfig.app.json`, `frontend/tsconfig.node.json`
 - `frontend/src/index.css`, `frontend/src/vite-env.d.ts`, `frontend/src/main.tsx`, `frontend/src/App.tsx`, `frontend/src/test/setup.ts`
 - `frontend/src/types/{index.ts,api.ts}`, `frontend/src/services/{api.ts,assistantService.ts,audioHelpers.ts,audioService.ts,authSession.ts,cognitoConfig.ts,devAuth.ts,familyService.ts,recipeService.ts,userService.ts,mockData.ts,recipeHelpers.ts,askDadiHelpers.ts}`, `frontend/src/services/{api.test.ts,audioService.test.ts,cognitoAuth.test.tsx,familyService.test.ts,recipeService.test.ts,userService.test.ts}`, `frontend/src/hooks/{useApiHealth.ts,useAudioRecorder.ts,useAudioRecorder.test.ts}`, `frontend/src/assets/index.ts`
-- `frontend/src/components/ui/Button.tsx`, `frontend/src/components/ui/Card.tsx`, `frontend/src/components/ui/PageHeader.tsx`, `frontend/src/components/AudioTranscriptionPanel.tsx`, `frontend/src/components/AudioTranscriptionPanel.test.tsx`, `frontend/src/components/FoundationNotice.tsx`, `frontend/src/components/RecipeCard.tsx`, `frontend/src/components/CertaintyBadge.tsx`, `frontend/src/components/RecipeNotFound.tsx`, `frontend/src/components/ProtectedRoute.tsx`
+- `frontend/src/components/ui/Button.tsx`, `frontend/src/components/ui/Card.tsx`, `frontend/src/components/ui/PageHeader.tsx`, `frontend/src/components/AudioTranscriptionPanel.tsx`, `frontend/src/components/AudioTranscriptionPanel.test.tsx`, `frontend/src/components/RecipeDraftFormFields.tsx`, `frontend/src/components/FoundationNotice.tsx`, `frontend/src/components/RecipeCard.tsx`, `frontend/src/components/CertaintyBadge.tsx`, `frontend/src/components/RecipeNotFound.tsx`, `frontend/src/components/ProtectedRoute.tsx`
 - `frontend/src/layouts/AppLayout.tsx`, `frontend/src/layouts/AuthLayout.tsx`
-- `frontend/src/pages/{LoginPage,HomeDashboardPage,CookbookPage,RecordRecipePage,RecipeEditorPage,RecipeDetailsPage,FamilyCirclePage,JoinFamilyPage,AskDadiPage,ProfileSettingsPage}.tsx` and `frontend/src/pages/{AskDadiPage.test.tsx,AuthAndProfilePages.test.tsx,FamilyCirclePage.test.tsx,JoinFamilyPage.test.tsx,RecipePages.test.tsx,RecordRecipeAndPlayback.test.tsx,RecipeExtractionWorkflow.test.tsx}`
+- `frontend/src/pages/{LoginPage,HomeDashboardPage,CookbookPage,RecordRecipePage,RecipeEditorPage,RecipeDetailsPage,FamilyCirclePage,JoinFamilyPage,AskDadiPage,ProfileSettingsPage}.tsx` and `frontend/src/pages/{AskDadiPage.test.tsx,AuthAndProfilePages.test.tsx,FamilyCirclePage.test.tsx,JoinFamilyPage.test.tsx,RecipePages.test.tsx,RecordRecipeAndPlayback.test.tsx,RecipeCreationFlows.test.tsx,RecipeExtractionWorkflow.test.tsx}`
 - `backend/requirements.txt`, `backend/.env.example`, `backend/alembic.ini`, `backend/alembic/{env.py,script.py.mako}`, `backend/alembic/versions/{0001_initial_schema.py,0002_rate_limit_buckets.py}`
 - `backend/app/main.py`, `backend/app/__init__.py`
 - `backend/app/core/{__init__.py,config.py,database.py,exceptions.py,http_errors.py,rate_limit.py}`
@@ -147,6 +153,9 @@
 
 ## Tests & Builds Executed
 
+- **Latest Backend pytest suite** (`.\.venv\Scripts\pytest.exe -v` in `backend/`): **PASSED** (`83 passed, 1 skipped`). Skipped test: `test_postgresql_migrations_and_roundtrip` because no local PostgreSQL server (`TEST_POSTGRES_DATABASE_URL`) is installed.
+- **Latest Frontend Vitest suite** (`npm test` in `frontend/`): **PASSED** (`53 passed` across `17` test files).
+- **Latest Frontend production build** (`npm run build` / `tsc -b && vite build` in `frontend/`): **PASSED** (`✓ built in 3.72s`, 0 TypeScript errors, `2236` modules transformed, `dist/assets/index-BXDpHk0V.js 402.89 kB`).
 - **Staged Deployment Preparation Backend pytest suite** (`.\.venv\Scripts\python.exe -m pytest -v` in `backend/`, unsandboxed): **PASSED** (`76 passed, 1 skipped`). Skipped test: `test_postgresql_migrations_and_roundtrip` because no local PostgreSQL server (`TEST_POSTGRES_DATABASE_URL`) is installed.
 - **Staged Deployment Preparation Frontend Vitest suite** (`npm test` in `frontend/`, unsandboxed): **PASSED** (`48 passed` across `15` files).
 - **Staged Deployment Preparation Frontend build** (`npm run build` / `tsc -b && vite build` in `frontend/`, unsandboxed): **PASSED** (`✓ built in 2.38s`, 0 TypeScript errors, `dist/assets/index-3FYr4RTe.js 376.78 kB`, `frontend/dist/_redirects` verified).
@@ -169,6 +178,30 @@
 
 - Obtain user approval to provision Neon PostgreSQL, Render Free backend staging, and Cloudflare Pages frontend using the documented dashboard settings, then verify live `/api/v1/health/ready` and PostgreSQL migrations before later enabling Cognito, S3, Transcribe, or Bedrock.
 
+- **Simplified Two-Method Recipe Creation & Elderly-Friendly UX Verification (Latest):**
+  - Added unified entry screen [AddRecipePage.tsx](file:///d:/Andaaz%20se/frontend/src/pages/AddRecipePage.tsx) at `/add-recipe` (`"How would you like to add your recipe?"`) offering **TELL YOUR RECIPE** (`/record`) and **WRITE YOUR RECIPE** (`/editor`), linked cleanly from navigation (`AppLayout`), `HomeDashboardPage`, and `CookbookPage`.
+  - Retained minimal **TELL YOUR RECIPE** (`RecordRecipePage.tsx`) `Speak → Preparing → Review → Save` flow with inline editing, honest unavailable-AI fallback (`Add Recipe Details` preserving audio + `Skip Recording & Write Recipe`), missing quantities left unspecified, and duplicate-save guards.
+  - Added optional `"Record a special tip or family story."` voice-tip recording/playback controls inside **WRITE YOUR RECIPE** (`RecipeEditorPage.tsx` create mode); supplementary audio preserves manual ingredients/steps untouched, links `audio://{audio_id}` + optional transcript via existing audio APIs when cloud S3 is configured, and gives an honest local-device notice without faking cloud persistence when AWS is disabled.
+  - Normalized whitespace-only recipe `category` to `None` in [service.py](file:///d:/Andaaz%20se/backend/app/modules/recipes/service.py).
+  - **Backend pytest** (`.venv\Scripts\python.exe -m pytest` in `backend/`): **83 passed, 1 skipped** (`test_postgresql_migrations_and_roundtrip` skipped without `POSTGRES_TEST_URL`).
+  - **Frontend Vitest** (`npm test` in `frontend/`): **57 passed** across **17** test files.
+  - **Frontend production build** (`npm run build` in `frontend/`): **PASSED** (`tsc -b && vite build`, built in `4.99s`).
+
+- **Phase 1 — Google Gemini AI Direct Recipe Extraction (2026-12-18):**
+  - Added `google-genai` (`3.11.1` verified) + `python-multipart` in `backend/requirements.txt` and Gemini configuration (`GEMINI_ENABLED=false`, `GEMINI_API_KEY`, `GEMINI_MODEL_ID=gemini-3.8-flash` default audited candidate, bounded `GEMINI_TIMEOUT_SECONDS=90.0` [5–180s], `GEMINI_RETRY_BACKOFF_SECONDS=1.5`, `GEMINI_MAX_AUDIO_SIZE_BYTES=15728640`, per-minute & daily user rate limits) in `backend/app/core/config.py` and `backend/.env.example`.
+  - Implemented [`GeminiAudioExtractor`](file:///d:/Andaaz%20se/backend/app/services/gemini_service.py) using `google.genai` inline audio with `response_json_schema` + structured Pydantic validation (`GeminiExtractedRecipeModelPayload` / `ExtractedRecipePayload`), single controlled retry on transient `504 DEADLINE_EXCEEDED`/timeouts, sanitized telemetry logs, zero-token `verify_model_availability()` + `GET /api/v1/audio/ai-model-check`, rejected deprecated 1.x/2.x model IDs and placeholder keys without falling back to paid models, and exposed `POST /api/v1/audio/extract-direct` (`multipart/form-data`) in `backend/app/modules/audio/router.py`.
+  - Updated `enforce_body_limit_and_security_headers` (`backend/app/main.py`) so only `POST /api/v1/audio/extract-direct` (`multipart/form-data`) allows up to `GEMINI_MAX_AUDIO_SIZE_BYTES` while keeping the 1 MiB JSON cap everywhere else, and added `ai_extraction_enabled` / `ai_provider` to `/api/v1/health`.
+  - Connected `RecordRecipePage.tsx` (**Tell Your Recipe**) to Gemini extraction with a clear pre-upload Google AI consent screen (`Yes, Prepare My Recipe` / `Cancel`), preserving recordings and falling back honestly on `504` / `429` / `503` / `413` / validation errors without touching AWS integrations or **Write Your Recipe**.
+  - **Latest Backend pytest** (`.\.venv\Scripts\python.exe -m pytest` in `backend/`): **109 passed, 1 skipped** (`test_postgresql_migrations_and_roundtrip` skipped without `POSTGRES_TEST_URL`).
+  - **Latest Frontend Vitest** (`npm test` in `frontend/`): **60 passed** across **17** test files.
+  - **Latest Frontend production build** (`npm run build` in `frontend/`): **PASSED** (`tsc -b && vite build`, built in `5.69s`).
+
+  ### Setting Up Free Gemini AI Recipe Extraction (Local & Render)
+  1. Sign in to Google AI Studio (`https://aistudio.google.com/apikey`) with a Google account (**do not link a billing account**) and create a free API key.
+  2. Verify free-tier quotas and model availability for `gemini-3.8-flash` (or `gemini-3.6-flash` / `gemini-3.5-flash-lite`) on `https://aistudio.google.com/rate-limit`.
+  3. **Local (`backend/.env`) or Render backend environment:** set `GEMINI_ENABLED=true`, `GEMINI_API_KEY=<your-key>`, and `GEMINI_MODEL_ID=gemini-3.8-flash` (keep `GEMINI_MAX_AUDIO_SIZE_BYTES=15728640`, `RATE_LIMIT_GEMINI_PER_MINUTE=6`, `GEMINI_DAILY_QUOTA_PER_USER=50`; do **not** add any Gemini variable to Cloudflare Pages / frontend `.env`).
+  4. Verify `GET /api/v1/health` returns `"ai_extraction_enabled": true, "ai_provider": "gemini"` and call authenticated `GET /api/v1/audio/ai-model-check` (zero generation tokens) to verify model access in your AI Studio project.
+
 ## Exact Next Implementation Step
 
-Await user approval of the Neon, Render, and Cloudflare Pages dashboard configuration steps before beginning Stage 1 provisioning and deployment.
+Set `GEMINI_ENABLED=true`, `GEMINI_API_KEY`, and `GEMINI_MODEL_ID=gemini-3.8-flash` in your local `backend/.env` or Render dashboard, verify `GET /api/v1/audio/ai-model-check`, and test a real recipe recording end-to-end.
