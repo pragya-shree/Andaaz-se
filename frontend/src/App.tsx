@@ -5,6 +5,7 @@ import { AuthLayout } from '@/layouts/AuthLayout';
 import { LoginPage } from '@/pages/LoginPage';
 import { HomeDashboardPage } from '@/pages/HomeDashboardPage';
 import { CookbookPage } from '@/pages/CookbookPage';
+import { AddRecipePage } from '@/pages/AddRecipePage';
 import { RecordRecipePage } from '@/pages/RecordRecipePage';
 import { RecipeEditorPage } from '@/pages/RecipeEditorPage';
 import { RecipeDetailsPage } from '@/pages/RecipeDetailsPage';
@@ -25,6 +26,7 @@ export function App() {
           <Route element={<AppLayout />}>
             <Route path="/" element={<HomeDashboardPage />} />
             <Route path="/cookbook" element={<CookbookPage />} />
+            <Route path="/add-recipe" element={<AddRecipePage />} />
             <Route path="/record" element={<RecordRecipePage />} />
             <Route path="/editor" element={<RecipeEditorPage />} />
             <Route path="/recipes/:recipeId" element={<RecipeDetailsPage />} />

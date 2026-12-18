@@ -6,6 +6,7 @@ import {
   AudioTranscribeRequest,
   AudioUploadUrlRequest,
   AudioUploadUrlResponse,
+  DirectAudioRecipeExtractionResponse,
   RecipeExtractionJobResponse,
   TranscriptionJobResponse,
 } from '@/types/api';
@@ -174,4 +175,23 @@ export async function uploadAndConfirmRecipeAudio(params: {
     audio_id: uploadTarget.audio_id,
     recipe_id: params.recipeId,
   });
+}
+
+export function extractRecipeDirectlyFromAudio(
+  params: {
+    familyId: string;
+    language: string;
+    file: File;
+  },
+  options?: ApiRequestOptions
+): Promise<DirectAudioRecipeExtractionResponse> {
+  const formData = new FormData();
+  formData.append('family_id', params.familyId);
+  formData.append('language', params.language);
+  formData.append('audio_file', params.file, params.file.name || 'recipe-recording.webm');
+  return apiClient.post<DirectAudioRecipeExtractionResponse>(
+    '/audio/extract-direct',
+    formData,
+    options
+  );
 }

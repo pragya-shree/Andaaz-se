@@ -6,8 +6,7 @@ import {
   BookOpen,
   Clock,
   Loader2,
-  Mic,
-  PenSquare,
+  PlusCircle,
   Sparkles,
   User as UserIcon,
   Users,
@@ -113,16 +112,10 @@ export function HomeDashboardPage() {
           </div>
 
           <div className="flex flex-col gap-3 sm:flex-row lg:shrink-0">
-            <Link to="/record">
-              <Button variant="primary" className="w-full px-5 py-3 text-sm sm:w-auto">
-                <Mic className="h-4 w-4" />
-                Record a Family Recipe
-              </Button>
-            </Link>
-            <Link to="/editor">
-              <Button variant="outline" className="w-full px-5 py-3 text-sm sm:w-auto">
-                <PenSquare className="h-4 w-4" />
-                New Recipe Draft
+            <Link to="/add-recipe">
+              <Button variant="primary" className="w-full px-6 py-3.5 text-base sm:w-auto">
+                <PlusCircle className="h-5 w-5" />
+                Add a Recipe
               </Button>
             </Link>
           </div>
@@ -181,10 +174,10 @@ export function HomeDashboardPage() {
             Add your first family recipe draft now or explore the voice recording studio.
           </p>
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-            <Link to="/editor">
+            <Link to="/add-recipe">
               <Button variant="primary">
-                <PenSquare className="h-4 w-4" />
-                Write First Recipe Draft
+                <PlusCircle className="h-4 w-4" />
+                Add First Recipe
               </Button>
             </Link>
             <Link to="/cookbook">
@@ -321,9 +314,9 @@ export function HomeDashboardPage() {
                   You have {totalRecipes} {totalRecipes === 1 ? 'recipe' : 'recipes'} in{' '}
                   {family.family_name}. Add more recipes to grow your family collection.
                 </p>
-                <Link to="/editor">
+                <Link to="/add-recipe">
                   <Button variant="outline">
-                    <PenSquare className="h-4 w-4" />
+                    <PlusCircle className="h-4 w-4" />
                     Add Another Recipe
                   </Button>
                 </Link>

@@ -86,7 +86,8 @@ export async function apiRequest<T>(
     ...(options.headers ?? {}),
   };
 
-  if (body !== undefined) {
+  const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
+  if (body !== undefined && !isFormData) {
     headers['Content-Type'] = 'application/json';
   }
 
@@ -95,7 +96,12 @@ export async function apiRequest<T>(
     response = await fetch(url, {
       method,
       headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body:
+        body === undefined
+          ? undefined
+          : isFormData
+            ? body
+            : JSON.stringify(body),
       signal: options.signal,
     });
   } catch (err: unknown) {
@@ -141,6 +147,8 @@ export interface HealthResponse {
   service: string;
   environment: string;
   aws_mode: string;
+  ai_extraction_enabled?: boolean;
+  ai_provider?: 'gemini' | 'aws' | null;
 }
 
 export async function fetchApiHealth(): Promise<HealthResponse> {

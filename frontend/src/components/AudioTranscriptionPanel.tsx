@@ -102,6 +102,7 @@ interface AudioTranscriptionPanelProps {
   pollIntervalMs?: number;
   onTranscriptCompleted?: (job: TranscriptionJobResponse) => void;
   onExtractionCompleted?: (extraction: RecipeExtractionJobResponse) => void;
+  onManualEditRequested?: () => void;
 }
 
 export function AudioTranscriptionPanel({
@@ -111,6 +112,7 @@ export function AudioTranscriptionPanel({
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
   onTranscriptCompleted,
   onExtractionCompleted,
+  onManualEditRequested,
 }: AudioTranscriptionPanelProps) {
   const [selectedLanguage, setSelectedLanguage] = useState<TranscribeLanguageCode | ''>(() =>
     suggestTranscribeLocale(defaultSpokenLanguage)
@@ -121,10 +123,21 @@ export function AudioTranscriptionPanel({
   const [polling, setPolling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const completedNotifiedRef = useRef<string | null>(null);
+  const extractionNotifiedRef = useRef<string | null>(null);
 
   const [extraction, setExtraction] = useState<RecipeExtractionJobResponse | null>(null);
   const [extracting, setExtracting] = useState(false);
   const [extractionError, setExtractionError] = useState<string | null>(null);
+  const onTranscriptCompletedRef = useRef(onTranscriptCompleted);
+  const onExtractionCompletedRef = useRef(onExtractionCompleted);
+
+  useEffect(() => {
+    onTranscriptCompletedRef.current = onTranscriptCompleted;
+  }, [onTranscriptCompleted]);
+
+  useEffect(() => {
+    onExtractionCompletedRef.current = onExtractionCompleted;
+  }, [onExtractionCompleted]);
 
   useEffect(() => {
     setSelectedLanguage(suggestTranscribeLocale(defaultSpokenLanguage));
@@ -138,6 +151,13 @@ export function AudioTranscriptionPanel({
       const existing = await getAudioExtraction(audioId);
       setExtraction(existing);
       setExtractionError(null);
+      if (
+        existing.status === 'COMPLETED' &&
+        extractionNotifiedRef.current !== existing.extraction_id
+      ) {
+        extractionNotifiedRef.current = existing.extraction_id;
+        onExtractionCompletedRef.current?.(existing);
+      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
         setExtraction(null);
@@ -157,7 +177,7 @@ export function AudioTranscriptionPanel({
         if (result.status === 'COMPLETED') {
           if (completedNotifiedRef.current !== result.job_id) {
             completedNotifiedRef.current = result.job_id;
-            onTranscriptCompleted?.(result);
+            onTranscriptCompletedRef.current?.(result);
           }
           void fetchExistingExtraction();
         }
@@ -173,11 +193,12 @@ export function AudioTranscriptionPanel({
         setPolling(false);
       }
     },
-    [audioId, fetchExistingExtraction, onTranscriptCompleted]
+    [audioId, fetchExistingExtraction]
   );
 
   useEffect(() => {
     completedNotifiedRef.current = null;
+    extractionNotifiedRef.current = null;
     setExtraction(null);
     setExtractionError(null);
     setInitialLoading(true);
@@ -222,7 +243,7 @@ export function AudioTranscriptionPanel({
       setJob(started);
       if (started.status === 'COMPLETED') {
         completedNotifiedRef.current = started.job_id;
-        onTranscriptCompleted?.(started);
+        onTranscriptCompletedRef.current?.(started);
         void fetchExistingExtraction();
       }
     } catch (err) {
@@ -242,7 +263,8 @@ export function AudioTranscriptionPanel({
       const result = await extractRecipeFromAudio(audioId);
       setExtraction(result);
       if (result.status === 'COMPLETED') {
-        onExtractionCompleted?.(result);
+        extractionNotifiedRef.current = result.extraction_id;
+        onExtractionCompletedRef.current?.(result);
       } else if (result.error_message) {
         setExtractionError(result.error_message);
       }
@@ -390,7 +412,14 @@ export function AudioTranscriptionPanel({
           className="mt-3 flex items-start gap-2 rounded-lg border border-terracotta/35 bg-terracotta/10 p-3 text-xs text-espresso"
         >
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-terracotta" />
-          <p>{error}</p>
+          <div className="space-y-2">
+            <p>{error}</p>
+            {onManualEditRequested ? (
+              <Button variant="outline" onClick={onManualEditRequested}>
+                Enter &amp; Save Draft Manually Below
+              </Button>
+            ) : null}
+          </div>
         </div>
       ) : null}
 
@@ -468,13 +497,20 @@ export function AudioTranscriptionPanel({
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-terracotta" />
                   <div className="space-y-2">
                     <p>{extractionError}</p>
-                    <Button
-                      variant="outline"
-                      onClick={() => void handleExtractRecipe()}
-                      disabled={extracting}
-                    >
-                      Retry Recipe Extraction
-                    </Button>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        variant="outline"
+                        onClick={() => void handleExtractRecipe()}
+                        disabled={extracting}
+                      >
+                        Retry Recipe Extraction
+                      </Button>
+                      {onManualEditRequested ? (
+                        <Button variant="ghost" onClick={onManualEditRequested}>
+                          Edit &amp; Save Draft Manually Below
+                        </Button>
+                      ) : null}
+                    </div>
                   </div>
                 </div>
               ) : null}

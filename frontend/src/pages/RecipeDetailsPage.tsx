@@ -24,6 +24,7 @@ import { ApiError } from '@/services/api';
 import { extractAudioIdFromReference } from '@/services/audioHelpers';
 import { getAudioPlaybackUrl } from '@/services/audioService';
 import { withDevSession } from '@/services/devAuth';
+import { formatIngredientQuantityForDisplay } from '@/services/recipeHelpers';
 import { getRecipe } from '@/services/recipeService';
 import { ApiRecipe } from '@/types/api';
 
@@ -378,9 +379,11 @@ export function RecipeDetailsPage() {
                   <div className="flex items-start justify-between gap-3">
                     <div>
                       <p className="font-medium text-espresso">{ingredient.name}</p>
-                      <p className="mt-0.5 text-sm font-medium text-terracotta">
-                        {ingredient.quantity}
-                      </p>
+                      {formatIngredientQuantityForDisplay(ingredient.quantity) ? (
+                        <p className="mt-0.5 text-sm font-medium text-terracotta">
+                          {ingredient.quantity}
+                        </p>
+                      ) : null}
                     </div>
                     <CertaintyBadge certainty={ingredient.certainty} />
                   </div>

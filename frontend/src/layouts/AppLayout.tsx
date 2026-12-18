@@ -5,7 +5,7 @@ import {
   Home,
   Menu,
   MessageCircleHeart,
-  Mic,
+  PlusCircle,
   Settings,
   Users,
   X,
@@ -16,7 +16,7 @@ import { signOutSession } from '@/services/authSession';
 const primaryNavItems = [
   { label: 'Home', to: '/', icon: Home, end: true },
   { label: 'My Cookbook', to: '/cookbook', icon: BookOpen },
-  { label: 'Record Recipe', to: '/record', icon: Mic },
+  { label: 'Add Recipe', to: '/add-recipe', icon: PlusCircle },
   { label: 'Family Circle', to: '/family', icon: Users },
   { label: 'Ask Dadi', to: '/ask-dadi', icon: MessageCircleHeart },
   { label: 'Profile & Settings', to: '/profile', icon: Settings },

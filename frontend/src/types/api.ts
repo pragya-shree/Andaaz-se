@@ -372,3 +372,11 @@ export interface ApiRecipeUpdatePayload {
 export interface ApiRecipeTransitionPayload {
   target_status: RecipeStatus;
 }
+
+export interface DirectAudioRecipeExtractionResponse {
+  model_id: string;
+  language_hint: string;
+  original_transcript: string | null;
+  structured_recipe: ExtractedRecipePayload;
+  requires_human_review: boolean;
+}

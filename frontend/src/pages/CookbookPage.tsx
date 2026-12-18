@@ -4,8 +4,7 @@ import {
   AlertCircle,
   BookOpen,
   Loader2,
-  Mic,
-  PenSquare,
+  PlusCircle,
   RotateCcw,
   Search,
   X,
@@ -159,20 +158,12 @@ export function CookbookPage() {
             : 'Browse and search your shared family recipe collection.'
         }
         actions={
-          <div className="flex flex-wrap items-center gap-3">
-            <Link to="/editor">
-              <Button variant="outline">
-                <PenSquare className="h-4 w-4" />
-                New Recipe Draft
-              </Button>
-            </Link>
-            <Link to="/record">
-              <Button variant="primary">
-                <Mic className="h-4 w-4" />
-                Record a Family Recipe
-              </Button>
-            </Link>
-          </div>
+          <Link to="/add-recipe">
+            <Button variant="primary">
+              <PlusCircle className="h-4 w-4" />
+              Add a Recipe
+            </Button>
+          </Link>
         }
       />
 
@@ -359,16 +350,10 @@ export function CookbookPage() {
                 Clear filters
               </Button>
             ) : null}
-            <Link to="/editor">
+            <Link to="/add-recipe">
               <Button variant="primary">
-                <PenSquare className="h-4 w-4" />
-                New Recipe Draft
-              </Button>
-            </Link>
-            <Link to="/record">
-              <Button variant="outline">
-                <Mic className="h-4 w-4" />
-                Record a Family Recipe
+                <PlusCircle className="h-4 w-4" />
+                Add a Recipe
               </Button>
             </Link>
           </div>

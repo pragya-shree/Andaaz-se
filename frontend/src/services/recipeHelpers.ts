@@ -5,7 +5,7 @@ import {
   RecipeCategory,
   RecipeInstruction,
 } from '@/types';
-import { ApiRecipe } from '@/types/api';
+import { ApiRecipe, ApiRecipeCreatePayload } from '@/types/api';
 
 export const STANDARD_RECIPE_CATEGORIES: RecipeCategory[] = [
   'Curries & Dal',
@@ -74,10 +74,35 @@ export const CERTAINTY_META: Record<
   },
 };
 
+export const UNSPECIFIED_INGREDIENT_QUANTITY = 'Not specified';
+
+const UNSPECIFIED_QUANTITY_VALUES = new Set([
+  '',
+  'not specified',
+  'not specified in transcript',
+  'inferred (not measured)',
+]);
+
+export function isUnspecifiedQuantity(quantity: string | null | undefined): boolean {
+  if (!quantity) {
+    return true;
+  }
+  return UNSPECIFIED_QUANTITY_VALUES.has(quantity.trim().toLowerCase());
+}
+
+export function formatIngredientQuantityForDisplay(
+  quantity: string | null | undefined
+): string | null {
+  if (isUnspecifiedQuantity(quantity)) {
+    return null;
+  }
+  return quantity!.trim();
+}
+
 export function createEmptyIngredient(): Ingredient {
   return {
     name: '',
-    quantity: 'andaaz se',
+    quantity: '',
     originalPhrase: '',
     certainty: 'UNKNOWN',
   };
@@ -90,4 +115,135 @@ export function renumberInstructions(
     ...item,
     stepNumber: index + 1,
   }));
+}
+
+export interface RecipeDraftFormState {
+  title: string;
+  description: string;
+  category: string;
+  preparationTime: string;
+  servings: string;
+  originalLanguage: string;
+  familyStory: string;
+  originalTranscript: string;
+  ingredients: Ingredient[];
+  instructions: RecipeInstruction[];
+}
+
+export function createInitialDraftFormState(
+  preferredLanguage = 'Hinglish'
+): RecipeDraftFormState {
+  return {
+    title: '',
+    description: '',
+    category: '',
+    preparationTime: '',
+    servings: '',
+    originalLanguage: preferredLanguage || 'Hinglish',
+    familyStory: '',
+    originalTranscript: '',
+    ingredients: [createEmptyIngredient()],
+    instructions: [{ stepNumber: 1, instruction: '' }],
+  };
+}
+
+export function mapApiRecipeToDraftState(recipe: ApiRecipe): RecipeDraftFormState {
+  const mappedIngredients = [...recipe.ingredients]
+    .sort((a, b) => a.display_order - b.display_order)
+    .map((item) => ({
+      name: item.name,
+      quantity: isUnspecifiedQuantity(item.quantity) ? '' : item.quantity,
+      originalPhrase: item.original_phrase,
+      certainty: item.certainty,
+    }));
+
+  const mappedInstructions = [...recipe.instructions]
+    .sort((a, b) => a.step_number - b.step_number)
+    .map((step) => ({
+      stepNumber: step.step_number,
+      instruction: step.instruction,
+    }));
+
+  return {
+    title: recipe.title,
+    description: recipe.description ?? '',
+    category: recipe.category ?? '',
+    preparationTime: recipe.preparation_time ?? '',
+    servings: recipe.servings ? String(recipe.servings) : '',
+    originalLanguage: recipe.original_language || 'Hinglish',
+    familyStory: recipe.family_story ?? '',
+    originalTranscript: recipe.original_transcript ?? '',
+    ingredients: mappedIngredients,
+    instructions: mappedInstructions,
+  };
+}
+
+export function buildRecipeFormPayload(
+  state: RecipeDraftFormState
+): Omit<ApiRecipeCreatePayload, 'family_id'> {
+  const cleanedTitle = state.title.trim();
+  if (!cleanedTitle) {
+    throw new Error('Please give your recipe a name before saving.');
+  }
+
+  const parsedServings = state.servings.trim()
+    ? Number.parseInt(state.servings.trim(), 10)
+    : null;
+  if (
+    parsedServings !== null &&
+    (Number.isNaN(parsedServings) || parsedServings < 1 || parsedServings > 200)
+  ) {
+    throw new Error('Servings must be a number between 1 and 200.');
+  }
+
+  const nonEmptyIngredients = state.ingredients.filter((item) => {
+    const hasName = Boolean(item.name.trim());
+    const hasPhrase = Boolean(item.originalPhrase.trim());
+    const qty = item.quantity.trim();
+    return hasName || hasPhrase || Boolean(qty);
+  });
+
+  for (let i = 0; i < nonEmptyIngredients.length; i += 1) {
+    const ing = nonEmptyIngredients[i];
+    if (!ing.name.trim()) {
+      throw new Error(`Please enter a name for ingredient ${i + 1} or remove it.`);
+    }
+  }
+
+  const nonEmptySteps = state.instructions.filter((step) => step.instruction.trim());
+  const normalizedInstructions = renumberInstructions(
+    nonEmptySteps.map((step) => ({
+      stepNumber: step.stepNumber,
+      instruction: step.instruction.trim(),
+    }))
+  );
+
+  return {
+    title: cleanedTitle,
+    description: state.description.trim() || null,
+    category: state.category.trim() || null,
+    preparation_time: state.preparationTime.trim() || null,
+    servings: parsedServings,
+    original_language: state.originalLanguage.trim() || 'Hinglish',
+    family_story: state.familyStory.trim() || null,
+    original_transcript: state.originalTranscript.trim() || null,
+    ingredients: nonEmptyIngredients.map((item, idx) => {
+      const cleanedName = item.name.trim();
+      const rawQty = item.quantity.trim();
+      const persistedQty = rawQty || UNSPECIFIED_INGREDIENT_QUANTITY;
+      const cleanedPhrase =
+        item.originalPhrase.trim() || (rawQty ? `${rawQty} ${cleanedName}` : cleanedName);
+      return {
+        name: cleanedName,
+        quantity: persistedQty,
+        original_phrase: cleanedPhrase,
+        certainty: item.certainty,
+        display_order: idx,
+      };
+    }),
+    instructions: normalizedInstructions.map((step) => ({
+      step_number: step.stepNumber,
+      instruction: step.instruction,
+    })),
+  };
 }
