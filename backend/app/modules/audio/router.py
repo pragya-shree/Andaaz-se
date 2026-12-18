@@ -1,11 +1,17 @@
 """Audio upload, confirmation, and authorized playback endpoints under /api/v1/audio."""
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, Response, UploadFile, status
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
-from app.core.exceptions import DomainError
+from app.core.exceptions import (
+    DomainError,
+    InvalidOperationError,
+    NotFoundError,
+    PayloadTooLargeError,
+    PermissionDeniedError,
+)
 from app.core.http_errors import to_http_exception
 from app.core.rate_limit import enforce_rate_limit
 from app.models.domain import User
@@ -20,7 +26,11 @@ from app.repositories.sqlalchemy_repos import (
     SQLAlchemyRecipeRepository,
     SQLAlchemyTranscriptionRepository,
 )
-from app.schemas.ai import RecipeExtractionJobResponse
+from app.schemas.ai import (
+    DirectAudioRecipeExtractionResponse,
+    GeminiModelCheckResponse,
+    RecipeExtractionJobResponse,
+)
 from app.schemas.audio import (
     AudioCleanupResponse,
     AudioConfirmRequest,
@@ -32,6 +42,7 @@ from app.schemas.audio import (
     TranscriptionJobResponse,
 )
 from app.services.bedrock_service import Boto3BedrockRecipeExtractor, RecipeExtractor
+from app.services.gemini_service import DirectAudioExtractor, GeminiAudioExtractor
 from app.services.s3_storage import Boto3S3AudioStorage, S3AudioStorage
 from app.services.transcribe_service import AudioTranscriber, Boto3AudioTranscriber
 
@@ -124,6 +135,38 @@ def _get_extraction_read_service(
         transcriptions=SQLAlchemyTranscriptionRepository(db),
         extractions=SQLAlchemyExtractionRepository(db),
         extractor=None,
+        settings=settings,
+        db=db,
+    )
+
+
+def get_direct_audio_extractor(
+    settings: Settings = Depends(get_settings),
+) -> DirectAudioExtractor:
+    try:
+        return GeminiAudioExtractor(settings)
+    except DomainError as exc:
+        raise to_http_exception(exc) from exc
+
+
+def _enforce_gemini_rate_limit(
+    current_user: User = Depends(get_current_user),
+    settings: Settings = Depends(get_settings),
+    db: Session = Depends(get_db),
+) -> None:
+    enforce_rate_limit(
+        scope="gemini_extract",
+        subject_key=f"user:{current_user.user_id}",
+        limit=settings.rate_limit_gemini_per_minute,
+        window_seconds=60,
+        settings=settings,
+        db=db,
+    )
+    enforce_rate_limit(
+        scope="gemini_daily",
+        subject_key=f"user:{current_user.user_id}",
+        limit=settings.gemini_daily_quota_per_user,
+        window_seconds=86400,
         settings=settings,
         db=db,
     )
@@ -419,3 +462,91 @@ def get_audio_recipe_extraction(
         return service.get_extraction(audio_id, current_user)
     except DomainError as exc:
         raise to_http_exception(exc) from exc
+
+
+@router.get(
+    "/ai-model-check",
+    response_model=GeminiModelCheckResponse,
+    summary="Verify configured Gemini model availability without consuming generation tokens",
+    description=(
+        "Checks via Google Gen AI SDK metadata lookup whether the configured GEMINI_MODEL_ID "
+        "is accessible on the project's API key and supports generateContent."
+    ),
+)
+def check_gemini_model_availability(
+    _current_user: User = Depends(get_current_user),
+    extractor: DirectAudioExtractor = Depends(get_direct_audio_extractor),
+) -> GeminiModelCheckResponse:
+    try:
+        return extractor.verify_model_availability()
+    except DomainError as exc:
+        raise to_http_exception(exc) from exc
+
+
+@router.post(
+    "/extract-direct",
+    response_model=DirectAudioRecipeExtractionResponse,
+    summary="Extract structured recipe draft directly from recorded audio using Gemini",
+    description=(
+        "Accepts an authenticated family member's recorded audio file directly via multipart/form-data "
+        "and returns validated structured recipe details without persisting raw audio files."
+    ),
+)
+async def extract_recipe_directly_from_audio(
+    family_id: str = Form(..., min_length=1),
+    language: str = Form(default="Hinglish", min_length=1, max_length=40),
+    audio_file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    _rate_limit: None = Depends(_enforce_gemini_rate_limit),
+    extractor: DirectAudioExtractor = Depends(get_direct_audio_extractor),
+    settings: Settings = Depends(get_settings),
+    db: Session = Depends(get_db),
+) -> DirectAudioRecipeExtractionResponse:
+    try:
+        families = SQLAlchemyFamilyRepository(db)
+        if families.get_by_id(family_id) is None:
+            raise NotFoundError("Family not found.")
+        if families.get_membership(family_id, current_user.user_id) is None:
+            raise PermissionDeniedError("You are not a member of this family.")
+
+        normalized_mime = (audio_file.content_type or "").split(";")[0].strip().lower()
+        allowed_mimes = {item.strip().lower() for item in settings.audio_allowed_mime_types}
+        if not normalized_mime or normalized_mime not in allowed_mimes:
+            raise InvalidOperationError(
+                f"Unsupported audio MIME type '{normalized_mime or 'unknown'}'."
+            )
+
+        max_bytes = settings.gemini_max_audio_size_bytes
+        chunks: list[bytes] = []
+        total_read = 0
+        while True:
+            chunk = await audio_file.read(65_536)
+            if not chunk:
+                break
+            total_read += len(chunk)
+            if total_read > max_bytes:
+                raise PayloadTooLargeError(
+                    f"Audio recording exceeds maximum size of {max_bytes // (1024 * 1024)} MiB."
+                )
+            chunks.append(chunk)
+
+        audio_bytes = b"".join(chunks)
+        if not audio_bytes:
+            raise InvalidOperationError("Uploaded audio recording is empty.")
+
+        result = extractor.extract_from_audio(
+            audio_bytes=audio_bytes,
+            mime_type=normalized_mime,
+            language_hint=language.strip() or "Hinglish",
+        )
+        return DirectAudioRecipeExtractionResponse(
+            model_id=result.model_id,
+            language_hint=language.strip() or "Hinglish",
+            original_transcript=result.original_transcript,
+            structured_recipe=result.payload,
+            requires_human_review=True,
+        )
+    except DomainError as exc:
+        raise to_http_exception(exc) from exc
+    finally:
+        await audio_file.close()

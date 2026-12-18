@@ -76,7 +76,7 @@ class RecipeService:
             contributor_id=user.user_id,
             title=payload.title.strip(),
             description=payload.description,
-            category=payload.category.strip() if payload.category else None,
+            category=(payload.category.strip() or None) if payload.category else None,
             preparation_time=payload.preparation_time,
             servings=payload.servings,
             original_language=payload.original_language.strip(),
@@ -170,7 +170,7 @@ class RecipeService:
             if "description" in fields_set:
                 recipe.description = payload.description
             if "category" in fields_set:
-                recipe.category = payload.category.strip() if payload.category else None
+                recipe.category = (payload.category.strip() or None) if payload.category else None
             if "preparation_time" in fields_set:
                 recipe.preparation_time = payload.preparation_time
             if "servings" in fields_set:

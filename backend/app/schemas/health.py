@@ -6,6 +6,8 @@ class HealthResponse(BaseModel):
     service: str
     environment: str
     aws_mode: str
+    ai_extraction_enabled: bool = False
+    ai_provider: str | None = None
 
 
 class ReadinessResponse(BaseModel):

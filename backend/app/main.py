@@ -56,10 +56,20 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         request: Request,
         call_next,
     ) -> Response:
+        direct_audio_path = f"{settings.api_v1_prefix}/audio/extract-direct"
+        content_type = (request.headers.get("content-type") or "").lower()
+        body_limit_bytes = (
+            settings.gemini_max_audio_size_bytes + 65_536
+            if request.method == "POST"
+            and request.url.path == direct_audio_path
+            and content_type.startswith("multipart/form-data")
+            else settings.max_request_body_bytes
+        )
+
         content_length = request.headers.get("content-length")
         if content_length is not None:
             try:
-                if int(content_length) > settings.max_request_body_bytes:
+                if int(content_length) > body_limit_bytes:
                     return JSONResponse(
                         status_code=413,
                         content={"detail": "Request payload exceeds maximum allowed size."},
@@ -71,7 +81,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
                 )
         elif request.method in {"POST", "PUT", "PATCH"}:
             body = await request.body()
-            if len(body) > settings.max_request_body_bytes:
+            if len(body) > body_limit_bytes:
                 return JSONResponse(
                     status_code=413,
                     content={"detail": "Request payload exceeds maximum allowed size."},
@@ -106,11 +116,19 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         tags=["health"],
     )
     def health_check() -> HealthResponse:
+        ai_provider: str | None = None
+        if settings.gemini_is_configured:
+            ai_provider = "gemini"
+        elif settings.transcribe_is_configured and settings.bedrock_is_configured:
+            ai_provider = "aws"
+
         return HealthResponse(
             status="healthy",
             service=settings.app_name,
             environment=settings.app_env,
             aws_mode=settings.aws_mode,
+            ai_extraction_enabled=settings.ai_extraction_enabled,
+            ai_provider=ai_provider,
         )
 
     @application.get(
