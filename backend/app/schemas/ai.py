@@ -141,3 +141,37 @@ class RecipeExtractionJobResponse(BaseModel):
     started_at: datetime | None = None
     completed_at: datetime | None = None
     updated_at: datetime
+
+
+class GeminiExtractedRecipeModelPayload(ExtractedRecipePayload):
+    """Structured recipe and optional spoken transcript extracted directly from audio."""
+
+    original_transcript: str | None = None
+
+    @field_validator("original_transcript")
+    @classmethod
+    def normalize_transcript(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class DirectAudioRecipeExtractionResponse(BaseModel):
+    """API response for direct Gemini audio recipe extraction (does not persist audio)."""
+
+    model_id: str
+    language_hint: str
+    original_transcript: str | None = None
+    structured_recipe: ExtractedRecipePayload
+    requires_human_review: bool = True
+
+
+class GeminiModelCheckResponse(BaseModel):
+    """Metadata-only model availability status without incurring generation token charges."""
+
+    configured: bool
+    available: bool
+    model_id: str
+    supports_generate_content: bool
+    detail: str

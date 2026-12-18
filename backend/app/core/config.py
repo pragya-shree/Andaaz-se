@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -57,16 +58,26 @@ class Settings(BaseSettings):
     bedrock_timeout_seconds: float = 25.0
     dynamodb_table_prefix: str = "andaaz_se_"
 
+    # Google Gemini Developer API (optional free-tier audio recipe extraction; defaults OFF)
+    gemini_enabled: bool = False
+    gemini_api_key: str | None = None
+    gemini_model_id: str = "gemini-3.8-flash"
+    gemini_timeout_seconds: float = Field(default=90.0, ge=5.0, le=180.0)
+    gemini_retry_backoff_seconds: float = Field(default=1.5, ge=0.0, le=10.0)
+    gemini_max_audio_size_bytes: int = 15_728_640  # 15 MiB inline audio upload cap
+
     # Rate limiting & daily per-user AI cost safeguards
     rate_limit_enabled: bool = True
     rate_limit_backend: str = "memory"  # "memory" (single-process/dev) or "database" (multi-worker)
     rate_limit_bedrock_per_minute: int = 10
     rate_limit_transcribe_per_minute: int = 5
+    rate_limit_gemini_per_minute: int = 6
     rate_limit_upload_per_minute: int = 20
     rate_limit_invitation_per_minute: int = 15
     rate_limit_auth_per_minute: int = 30
     bedrock_daily_quota_per_user: int = 100
     transcribe_daily_quota_per_user: int = 25
+    gemini_daily_quota_per_user: int = 50
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -136,6 +147,26 @@ class Settings(BaseSettings):
         )
 
     @property
+    def gemini_is_configured(self) -> bool:
+        """Return True when Google Gemini audio extraction is enabled with an API key and model."""
+        cleaned_key = (self.gemini_api_key or "").strip()
+        return bool(
+            self.gemini_enabled
+            and cleaned_key
+            and cleaned_key.lower() not in _WEAK_GEMINI_KEYS
+            and self.gemini_model_id
+            and self.gemini_model_id.strip()
+            and not is_deprecated_gemini_model(self.gemini_model_id)
+        )
+
+    @property
+    def ai_extraction_enabled(self) -> bool:
+        """Return True when either Gemini direct extraction or AWS Transcribe+Bedrock is ready."""
+        return self.gemini_is_configured or (
+            self.transcribe_is_configured and self.bedrock_is_configured
+        )
+
+    @property
     def aws_mode(self) -> str:
         """Report whether cloud integrations are configured or running locally."""
         if self.cognito_enabled and self.s3_audio_enabled:
@@ -162,6 +193,34 @@ _WEAK_JWT_SECRETS = frozenset(
         "replace-with-a-random-secret-key-at-least-32-chars",
     }
 )
+
+
+_WEAK_GEMINI_KEYS = frozenset(
+    {
+        "changeme",
+        "change-me",
+        "your-api-key",
+        "your-gemini-api-key",
+        "replace-me",
+    }
+)
+
+_DEPRECATED_GEMINI_MODEL_PREFIXES = (
+    "gemini-1.0",
+    "gemini-1.5",
+    "gemini-2.0",
+    "gemini-2.5",
+)
+
+
+def is_deprecated_gemini_model(model_id: str | None) -> bool:
+    """Return True if a configured Gemini model ID belongs to deprecated 1.x/2.x generations."""
+    if not model_id:
+        return False
+    normalized = model_id.strip().lower()
+    if normalized.startswith("models/"):
+        normalized = normalized[len("models/") :]
+    return normalized.startswith(_DEPRECATED_GEMINI_MODEL_PREFIXES)
 
 
 def validate_production_settings(settings: Settings) -> None:
@@ -199,6 +258,20 @@ def validate_production_settings(settings: Settings) -> None:
         )
     elif any(origin.strip() == "*" for origin in settings.cors_origins):
         errors.append("Wildcard '*' in CORS_ORIGINS is forbidden outside development.")
+    if settings.gemini_enabled:
+        cleaned_gemini_key = (settings.gemini_api_key or "").strip()
+        if not cleaned_gemini_key or cleaned_gemini_key.lower() in _WEAK_GEMINI_KEYS:
+            errors.append(
+                "GEMINI_API_KEY must be configured when GEMINI_ENABLED=true."
+            )
+        if not (settings.gemini_model_id and settings.gemini_model_id.strip()):
+            errors.append(
+                "GEMINI_MODEL_ID must be configured when GEMINI_ENABLED=true."
+            )
+        elif is_deprecated_gemini_model(settings.gemini_model_id):
+            errors.append(
+                f"GEMINI_MODEL_ID '{settings.gemini_model_id}' is deprecated; use a current audio-capable model such as 'gemini-3.8-flash'."
+            )
 
     if errors:
         raise RuntimeError(

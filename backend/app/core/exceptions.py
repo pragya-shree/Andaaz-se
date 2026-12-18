@@ -23,3 +23,15 @@ class InvalidOperationError(DomainError):
 
 class ServiceUnavailableError(DomainError):
     """Required cloud service or external integration is not configured/available."""
+
+
+class QuotaExceededError(DomainError):
+    """Upstream AI provider quota or rate limit was exceeded."""
+
+
+class GatewayTimeoutError(DomainError):
+    """Upstream AI provider timed out before completing the request."""
+
+
+class PayloadTooLargeError(DomainError):
+    """Uploaded payload exceeds the configured maximum size limit."""
