@@ -330,6 +330,7 @@ export interface ApiRecipe {
   audio_reference: string | null;
   family_story: string | null;
   status: RecipeStatus;
+  transfer_status?: RecipeTransferStatus;
   created_at: string;
   updated_at: string;
   ingredients: ApiIngredient[];
@@ -379,4 +380,179 @@ export interface DirectAudioRecipeExtractionResponse {
   original_transcript: string | null;
   structured_recipe: ExtractedRecipePayload;
   requires_human_review: boolean;
+}
+
+export type RecipeTransferStatus = 'preserved' | 'recreated' | 'family_verified';
+
+export type KnowledgeProvenance =
+  | 'contributor_statement'
+  | 'measured_observation'
+  | 'family_confirmed'
+  | 'ai_inference'
+  | 'manually_entered';
+
+export type VerificationStatus = 'unreviewed' | 'confirmed' | 'rejected';
+
+export type SensoryType =
+  | 'colour'
+  | 'aroma'
+  | 'texture'
+  | 'consistency'
+  | 'sound'
+  | 'visual_cue'
+  | 'other';
+
+export type QuestionStatus = 'pending' | 'answered' | 'declined' | 'unknown' | 'dismissed';
+
+export type CookingEventType =
+  | 'correction'
+  | 'observation'
+  | 'failure'
+  | 'tip'
+  | 'successful_recreation'
+  | 'other';
+
+export type ReviewStatus = 'pending' | 'approved' | 'rejected';
+
+export interface ApiCalibration {
+  calibration_id: string;
+  contributor_id: string;
+  contributor_name: string | null;
+  family_id: string;
+  recipe_id: string | null;
+  instruction_id: string | null;
+  measurement_name: string;
+  original_expression: string;
+  unit: string;
+  observed_measurements: number[];
+  observed_minimum: number;
+  observed_maximum: number;
+  observed_average: number;
+  sample_count: number;
+  measurement_context: string | null;
+  evidence_reference: string | null;
+  provenance: KnowledgeProvenance;
+  verification_status: VerificationStatus;
+  verified_by: string | null;
+  disclaimer: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ApiSensoryObservation {
+  observation_id: string;
+  recipe_id: string;
+  family_id: string;
+  instruction_id: string | null;
+  contributor_id: string;
+  contributor_name: string | null;
+  sensory_type: SensoryType;
+  original_expression: string;
+  contributor_explanation: string | null;
+  observable_description: string | null;
+  audio_reference: string | null;
+  provenance: KnowledgeProvenance;
+  verification_status: VerificationStatus;
+  created_at: string;
+}
+
+export interface ApiCookingEvent {
+  event_id: string;
+  recipe_id: string;
+  family_id: string;
+  instruction_id: string | null;
+  contributor_id: string;
+  contributor_name: string | null;
+  event_type: CookingEventType;
+  description: string;
+  original_statement: string | null;
+  audio_reference: string | null;
+  audio_start_seconds: number | null;
+  audio_end_seconds: number | null;
+  source_type: KnowledgeProvenance;
+  verification_status: VerificationStatus;
+  created_at: string;
+}
+
+export interface ApiKnowledgeQuestion {
+  question_id: string;
+  recipe_id: string;
+  family_id: string;
+  instruction_id: string | null;
+  question: string;
+  reason_for_question: string | null;
+  knowledge_category: string;
+  status: QuestionStatus;
+  contributor_id: string | null;
+  response_text: string | null;
+  response_audio_reference: string | null;
+  provenance: KnowledgeProvenance;
+  created_at: string;
+  resolved_at: string | null;
+}
+
+export interface ApiKnowledgeAnalysisResponse {
+  recipe_id: string;
+  generated_count: number;
+  skipped_duplicates_count: number;
+  analysis_source: string;
+  questions: ApiKnowledgeQuestion[];
+  suggested_calibrations: string[];
+  suggested_sensory_cues: string[];
+}
+
+export interface ApiDebuggingFinding {
+  finding_id: string;
+  cookback_attempt_id: string;
+  instruction_id: string | null;
+  deviation_type: string;
+  expected_instruction: string | null;
+  reported_action: string | null;
+  possible_explanation: string;
+  supporting_event_id: string | null;
+  supporting_event_audio_reference: string | null;
+  supporting_event_statement: string | null;
+  evidence_level: string;
+  verification_status: VerificationStatus;
+  created_at: string;
+}
+
+export interface ApiCookbackAttempt {
+  attempt_id: string;
+  recipe_id: string;
+  cook_id: string;
+  cook_name: string | null;
+  family_id: string;
+  equipment_context: string | null;
+  ingredients_used: string[];
+  actual_quantities: Record<string, string>;
+  actual_steps: string[];
+  observed_outcome: string;
+  difficulty_notes: string | null;
+  evidence_reference: string | null;
+  debugging_summary: string | null;
+  has_sufficient_evidence: boolean;
+  follow_up_questions: string[];
+  debug_source: string | null;
+  findings: ApiDebuggingFinding[];
+  reviewer_id: string | null;
+  reviewer_name: string | null;
+  review_status: ReviewStatus;
+  review_notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ApiAdaptationRecord {
+  adaptation_id: string;
+  recipe_id: string;
+  family_id: string;
+  source_context: string;
+  target_context: string;
+  adaptation_instructions: string;
+  preserved_sensory_cues: string[];
+  source_type: KnowledgeProvenance;
+  verification_status: VerificationStatus;
+  created_by: string;
+  created_at: string;
 }

@@ -4,6 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.models.enums import (
     IngredientCertainty,
     RecipeStatus,
+    RecipeTransferStatus,
     validate_recipe_status_transition,
 )
 
@@ -203,6 +204,7 @@ class RecipeResponse(BaseModel):
     audio_reference: str | None = None
     family_story: str | None = None
     status: RecipeStatus
+    transfer_status: RecipeTransferStatus = RecipeTransferStatus.PRESERVED
     created_at: datetime
     updated_at: datetime
     ingredients: list[IngredientResponse] = Field(default_factory=list)

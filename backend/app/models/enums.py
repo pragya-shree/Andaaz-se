@@ -51,6 +51,59 @@ class ExtractionStatus(str, Enum):
     FAILED = "FAILED"
 
 
+class KnowledgeProvenance(str, Enum):
+    CONTRIBUTOR_STATEMENT = "contributor_statement"
+    MEASURED_OBSERVATION = "measured_observation"
+    FAMILY_CONFIRMED = "family_confirmed"
+    AI_INFERENCE = "ai_inference"
+    MANUALLY_ENTERED = "manually_entered"
+
+
+class VerificationStatus(str, Enum):
+    UNREVIEWED = "unreviewed"
+    CONFIRMED = "confirmed"
+    REJECTED = "rejected"
+
+
+class SensoryType(str, Enum):
+    COLOUR = "colour"
+    AROMA = "aroma"
+    TEXTURE = "texture"
+    CONSISTENCY = "consistency"
+    SOUND = "sound"
+    VISUAL_CUE = "visual_cue"
+    OTHER = "other"
+
+
+class QuestionStatus(str, Enum):
+    PENDING = "pending"
+    ANSWERED = "answered"
+    DECLINED = "declined"
+    UNKNOWN = "unknown"
+    DISMISSED = "dismissed"
+
+
+class CookingEventType(str, Enum):
+    CORRECTION = "correction"
+    OBSERVATION = "observation"
+    FAILURE = "failure"
+    TIP = "tip"
+    SUCCESSFUL_RECREATION = "successful_recreation"
+    OTHER = "other"
+
+
+class ReviewStatus(str, Enum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+
+
+class RecipeTransferStatus(str, Enum):
+    PRESERVED = "preserved"
+    RECREATED = "recreated"
+    FAMILY_VERIFIED = "family_verified"
+
+
 ALLOWED_RECIPE_STATUS_TRANSITIONS: dict[RecipeStatus, frozenset[RecipeStatus]] = {
     RecipeStatus.UPLOADING: frozenset(
         {RecipeStatus.PROCESSING, RecipeStatus.DRAFT, RecipeStatus.FAILED}

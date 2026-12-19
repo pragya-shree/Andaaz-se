@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     bedrock_enabled: bool = False
     bedrock_model_id: str | None = None
     bedrock_timeout_seconds: float = 25.0
+    sns_transcribe_topic_arn: str | None = None
+    lambda_webhook_secret: str | None = None
     dynamodb_table_prefix: str = "andaaz_se_"
 
     # Google Gemini Developer API (optional free-tier audio recipe extraction; defaults OFF)

@@ -15,6 +15,9 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { AudioTranscriptionPanel } from '@/components/AudioTranscriptionPanel';
+import { AndaazCalibrationPanel } from '@/components/AndaazCalibrationPanel';
+import { MissingMemoryPanel } from '@/components/MissingMemoryPanel';
+import { RecipeDebuggerPanel } from '@/components/RecipeDebuggerPanel';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -59,6 +62,9 @@ export function RecipeDetailsPage() {
   const [playbackUrl, setPlaybackUrl] = useState<string | null>(null);
   const [playbackLoading, setPlaybackLoading] = useState(false);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<
+    'overview' | 'calibration' | 'memory' | 'debugger'
+  >('overview');
 
   const loadRecipe = useCallback(async () => {
     if (!recipeId) {
@@ -249,8 +255,75 @@ export function RecipeDetailsPage() {
             <Globe className="h-3.5 w-3.5 text-terracotta" />
             {recipe.original_language}
           </span>
+          {recipe.transfer_status && (
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ${
+                recipe.transfer_status === 'family_verified'
+                  ? 'bg-emerald-100 text-emerald-800'
+                  : recipe.transfer_status === 'recreated'
+                    ? 'bg-amber-100 text-amber-900'
+                    : 'bg-stone-200 text-stone-800'
+              }`}
+            >
+              {recipe.transfer_status === 'family_verified'
+                ? 'Family-Verified'
+                : recipe.transfer_status === 'recreated'
+                  ? 'Recreated'
+                  : 'Preserved'}
+            </span>
+          )}
+        </div>
+
+        {/* Workflow Tabs */}
+        <div
+          role="tablist"
+          aria-label="Recipe preservation tools"
+          className="mt-5 flex flex-wrap gap-2 border-b border-sand/40 pb-3"
+        >
+          {(
+            [
+              ['overview', 'Recipe & Audio'],
+              ['calibration', 'Andaaz Calibration'],
+              ['memory', 'Missing Memory Detector'],
+              ['debugger', 'Recipe Debugger'],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === key}
+              onClick={() => setActiveTab(key)}
+              className={`rounded-xl px-4 py-2 text-sm font-medium transition-colors ${
+                activeTab === key
+                  ? 'bg-terracotta text-white shadow-xs'
+                  : 'bg-paper text-espresso hover:bg-sand/20'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
       </div>
+
+      {activeTab === 'calibration' && (
+        <AndaazCalibrationPanel
+          recipeId={recipe.recipe_id}
+          recipeAudioRef={recipe.audio_reference}
+        />
+      )}
+
+      {activeTab === 'memory' && <MissingMemoryPanel recipeId={recipe.recipe_id} />}
+
+      {activeTab === 'debugger' && (
+        <RecipeDebuggerPanel
+          recipeId={recipe.recipe_id}
+          onStatusChanged={() => void loadRecipe()}
+        />
+      )}
+
+      {activeTab === 'overview' && (
+        <>
 
       {/* Family Story & Original Audio Row */}
       <div className="grid gap-6 lg:grid-cols-12">
@@ -448,6 +521,8 @@ export function RecipeDetailsPage() {
           </Card>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

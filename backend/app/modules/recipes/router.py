@@ -7,8 +7,8 @@ from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.core.exceptions import DomainError
 from app.core.http_errors import to_http_exception
-from app.models.domain import Recipe, User
-from app.models.enums import RecipeStatus
+from app.models.domain import CookbackAttempt, Recipe, User
+from app.models.enums import RecipeStatus, RecipeTransferStatus, ReviewStatus
 from app.modules.auth.dependencies import get_current_user
 from app.modules.recipes.service import RecipeService
 from app.repositories.sqlalchemy_repos import (
@@ -51,7 +51,25 @@ def _get_recipe_service(
     )
 
 
-def _to_recipe_response(recipe: Recipe) -> RecipeResponse:
+def _derive_transfer_status(db: Session, recipe_id: str) -> RecipeTransferStatus:
+    attempts = (
+        db.query(CookbackAttempt.review_status)
+        .filter(CookbackAttempt.recipe_id == recipe_id)
+        .all()
+    )
+    if not attempts:
+        return RecipeTransferStatus.PRESERVED
+    if any(row[0] == ReviewStatus.APPROVED for row in attempts):
+        return RecipeTransferStatus.FAMILY_VERIFIED
+    return RecipeTransferStatus.RECREATED
+
+
+def _to_recipe_response(recipe: Recipe, db: Session | None = None) -> RecipeResponse:
+    transfer_status = (
+        _derive_transfer_status(db, recipe.recipe_id)
+        if db is not None
+        else RecipeTransferStatus.PRESERVED
+    )
     return RecipeResponse(
         recipe_id=recipe.recipe_id,
         family_id=recipe.family_id,
@@ -67,6 +85,7 @@ def _to_recipe_response(recipe: Recipe) -> RecipeResponse:
         audio_reference=recipe.audio_reference,
         family_story=recipe.family_story,
         status=recipe.status,
+        transfer_status=transfer_status,
         created_at=recipe.created_at,
         updated_at=recipe.updated_at,
         ingredients=[
@@ -132,7 +151,7 @@ def list_recipes(
             offset=offset,
         )
         return RecipeListResponse(
-            items=[_to_recipe_response(item) for item in items],
+            items=[_to_recipe_response(item, db=service._db) for item in items],
             total=total,
             limit=limit,
             offset=offset,
@@ -158,7 +177,7 @@ def get_recipe(
 ) -> RecipeResponse:
     try:
         recipe = service.get_recipe(recipe_id, current_user)
-        return _to_recipe_response(recipe)
+        return _to_recipe_response(recipe, db=service._db)
     except DomainError as exc:
         raise to_http_exception(exc) from exc
 
@@ -181,7 +200,7 @@ def update_recipe(
 ) -> RecipeResponse:
     try:
         recipe = service.update_recipe(recipe_id, current_user, payload)
-        return _to_recipe_response(recipe)
+        return _to_recipe_response(recipe, db=service._db)
     except DomainError as exc:
         raise to_http_exception(exc) from exc
 
@@ -204,7 +223,7 @@ def transition_recipe_status(
 ) -> RecipeResponse:
     try:
         recipe = service.transition_recipe(recipe_id, current_user, payload)
-        return _to_recipe_response(recipe)
+        return _to_recipe_response(recipe, db=service._db)
     except DomainError as exc:
         raise to_http_exception(exc) from exc
 
