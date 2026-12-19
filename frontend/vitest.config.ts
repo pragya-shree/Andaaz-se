@@ -12,5 +12,8 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],
     globals: false,
+    env: {
+      VITE_ENABLE_DEV_AUTH: 'true',
+    },
   },
 });

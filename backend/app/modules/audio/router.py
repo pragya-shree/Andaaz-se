@@ -1,10 +1,15 @@
 """Audio upload, confirmation, and authorized playback endpoints under /api/v1/audio."""
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, Response, UploadFile, status
+import hmac
+import json
+import logging
+from urllib.parse import urlparse
+
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, Query, Request, Response, UploadFile, status
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings, get_settings
-from app.core.database import get_db
+from app.core.database import get_db, utc_now
 from app.core.exceptions import (
     DomainError,
     InvalidOperationError,
@@ -13,8 +18,10 @@ from app.core.exceptions import (
     PermissionDeniedError,
 )
 from app.core.http_errors import to_http_exception
+from app.core.observability import emit_cloudwatch_emf_metric, log_structured_event
 from app.core.rate_limit import enforce_rate_limit
-from app.models.domain import User
+from app.models.domain import TranscriptionJob, User
+from app.models.enums import TranscriptionStatus
 from app.modules.ai.service import RecipeExtractionService
 from app.modules.audio.service import AudioService
 from app.modules.audio.transcription_service import TranscriptionService
@@ -550,3 +557,127 @@ async def extract_recipe_directly_from_audio(
         raise to_http_exception(exc) from exc
     finally:
         await audio_file.close()
+
+
+_sns_logger = logging.getLogger("andaaz_se.audio.sns")
+
+
+def _is_valid_sns_cert_url(cert_url: str | None) -> bool:
+    if not cert_url:
+        return False
+    parsed = urlparse(cert_url)
+    return (
+        parsed.scheme == "https"
+        and bool(parsed.hostname)
+        and parsed.hostname.startswith("sns.")
+        and parsed.hostname.endswith(".amazonaws.com")
+    )
+
+
+@router.post(
+    "/sns/transcribe-complete",
+    summary="Idempotent SNS/Lambda webhook for Amazon Transcribe job completion",
+)
+async def handle_transcribe_sns_notification(
+    request: Request,
+    x_andaaz_lambda_secret: str | None = Header(default=None),
+    settings: Settings = Depends(get_settings),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    try:
+        body = await request.json()
+    except Exception:
+        raise to_http_exception(InvalidOperationError("Invalid SNS JSON payload."))
+
+    if not isinstance(body, dict):
+        raise to_http_exception(InvalidOperationError("SNS payload must be a JSON object."))
+
+    secret_configured = bool(settings.lambda_webhook_secret and settings.lambda_webhook_secret.strip())
+    topic_configured = bool(settings.sns_transcribe_topic_arn and settings.sns_transcribe_topic_arn.strip())
+
+    secret_ok = (
+        secret_configured
+        and x_andaaz_lambda_secret is not None
+        and hmac.compare_digest(x_andaaz_lambda_secret, settings.lambda_webhook_secret or "")
+    )
+    topic_ok = (
+        topic_configured
+        and body.get("TopicArn") == settings.sns_transcribe_topic_arn
+        and _is_valid_sns_cert_url(body.get("SigningCertURL"))
+    )
+
+    if not secret_ok and not topic_ok:
+        raise to_http_exception(
+            PermissionDeniedError("Unauthenticated or unexpected SNS notification.")
+        )
+
+    msg_type = body.get("Type", "Notification")
+    if msg_type == "SubscriptionConfirmation":
+        log_structured_event(
+            _sns_logger,
+            "sns_subscription_confirmation_received",
+            topic_arn=body.get("TopicArn"),
+        )
+        return {"status": "subscription_confirmation_acknowledged"}
+
+    raw_msg = body.get("Message", "{}")
+    try:
+        message_data = json.loads(raw_msg) if isinstance(raw_msg, str) else raw_msg
+    except json.JSONDecodeError:
+        raise to_http_exception(InvalidOperationError("Malformed SNS Message JSON."))
+
+    aws_job_name = message_data.get("TranscriptionJobName")
+    job_status = str(message_data.get("TranscriptionJobStatus") or "").upper()
+    if not aws_job_name:
+        raise to_http_exception(InvalidOperationError("Missing TranscriptionJobName."))
+
+    job = (
+        db.query(TranscriptionJob)
+        .filter(TranscriptionJob.aws_job_name == aws_job_name)
+        .first()
+    )
+    if job is None:
+        return {"status": "ignored_unknown_job"}
+
+    if job.status in {TranscriptionStatus.COMPLETED, TranscriptionStatus.FAILED}:
+        return {"status": "already_processed", "job_id": job.job_id}
+
+    if job_status == "FAILED":
+        job.status = TranscriptionStatus.FAILED
+        job.error_message = str(
+            message_data.get("FailureReason") or "Amazon Transcribe reported job failure."
+        )
+        job.completed_at = utc_now()
+        db.commit()
+        emit_cloudwatch_emf_metric(
+            _sns_logger,
+            metric_name="TranscribeJobFailed",
+            value=1,
+        )
+        return {"status": "marked_failed", "job_id": job.job_id}
+
+    if job_status == "COMPLETED":
+        if settings.transcribe_is_configured:
+            transcriber = Boto3AudioTranscriber(settings)
+            snapshot = transcriber.get_job_status(
+                job_name=job.aws_job_name,
+                stored_output_location=job.transcript_location,
+            )
+            if snapshot.transcript_text:
+                job.transcript_text = snapshot.transcript_text
+            if snapshot.detected_language:
+                job.detected_language = snapshot.detected_language
+        elif isinstance(message_data.get("TranscriptText"), str):
+            job.transcript_text = message_data["TranscriptText"]
+
+        job.status = TranscriptionStatus.COMPLETED
+        job.completed_at = utc_now()
+        db.commit()
+        emit_cloudwatch_emf_metric(
+            _sns_logger,
+            metric_name="TranscribeJobCompleted",
+            value=1,
+        )
+        return {"status": "completed", "job_id": job.job_id}
+
+    return {"status": "ignored_status", "job_id": job.job_id}

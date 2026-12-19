@@ -13,6 +13,8 @@ from app.core.config import Settings
 from app.core.exceptions import InvalidOperationError, ServiceUnavailableError
 from app.schemas.ai import ExtractedRecipePayload
 from app.schemas.assistant import AskDadiHistoryMessage, AskDadiModelPayload
+from app.schemas.cookback import AdaptationModelPayload, RecipeDebugModelPayload
+from app.schemas.knowledge import MissingMemoryAnalysisPayload
 
 _EXTRACTION_SYSTEM_PROMPT = """You extract structured Indian family recipe drafts strictly from a spoken transcript for Andaaz Se.
 
@@ -88,6 +90,24 @@ class BedrockExtractionResult:
 class BedrockAssistantResult:
     model_id: str
     payload: AskDadiModelPayload
+
+
+@dataclass(frozen=True)
+class BedrockMissingMemoryResult:
+    model_id: str
+    payload: MissingMemoryAnalysisPayload
+
+
+@dataclass(frozen=True)
+class BedrockDebugResult:
+    model_id: str
+    payload: RecipeDebugModelPayload
+
+
+@dataclass(frozen=True)
+class BedrockAdaptationResult:
+    model_id: str
+    payload: AdaptationModelPayload
 
 
 class RecipeExtractor(Protocol):
@@ -314,3 +334,192 @@ def _extract_text_from_converse_response(response: Any) -> str | None:
     if not parts:
         return None
     return "\n".join(parts)
+
+
+_MISSING_MEMORY_SYSTEM_PROMPT = """You are the Missing Memory Detector for Andaaz Se, an AI that discovers undocumented cooking knowledge in Indian family recipes.
+Analyze the recipe transcript, ingredients, instructions, and existing answered/declined questions.
+
+Return ONLY valid JSON matching this exact structure (no markdown commentary):
+{
+  "questions": [
+    {
+      "question": string,
+      "reason_for_question": string,
+      "knowledge_category": "quantity" | "sensory_cue" | "technique" | "timing" | "equipment" | "other",
+      "instruction_step_number": integer | null,
+      "ambiguous_phrase": string | null
+    }
+  ],
+  "suggested_calibrations": [string],
+  "suggested_sensory_cues": [string]
+}
+
+RULES:
+1. Identify vague phrases ("thoda sa", "achha ho jaaye", "andaaz se", "ek mutthi", "dheemi aanch", "jab tak khushboo aaye") or missing quantities/techniques/failure cues.
+2. NEVER repeat or re-ask questions that are already listed under Existing Questions (pending, answered, declined, unknown, or dismissed).
+3. Ask warm, respectful, practical questions aimed at the original cook (max 5 questions).
+4. Never invent measurements or claim facts not in the recipe."""
+
+_RECIPE_DEBUGGER_SYSTEM_PROMPT = """You are the Recipe Debugger for Andaaz Se.
+Compare a family member's cook-back attempt against the original family recipe, sensory observations, personal calibrations, and recorded family cooking events.
+
+Return ONLY valid JSON matching this exact structure (no markdown commentary):
+{
+  "summary": string,
+  "has_sufficient_evidence": boolean,
+  "follow_up_questions": [string],
+  "findings": [
+    {
+      "deviation_type": string,
+      "instruction_step_number": integer | null,
+      "expected_instruction": string | null,
+      "reported_action": string | null,
+      "possible_explanation": string,
+      "supporting_event_id": string | null,
+      "evidence_level": "family_confirmed" | "recipe_instruction" | "general_hypothesis" | "insufficient_evidence"
+    }
+  ]
+}
+
+CRITICAL INTEGRITY RULES:
+1. NEVER diagnose a cause with certainty when information is missing. If the attempt lacks key details, set "has_sufficient_evidence": false and ask clarifying questions in "follow_up_questions".
+2. Only set "supporting_event_id" to an exact event_id that appeared verbatim in the provided Family Cooking Events list. Otherwise set it to null.
+3. Clearly distinguish confirmed family corrections ("family_confirmed") from general hypotheses ("general_hypothesis").
+4. Never fabricate timestamps, audio references, or contributor statements."""
+
+_ADAPTATION_SYSTEM_PROMPT = """You are the Context Adaptation assistant for Andaaz Se.
+Help adapt an Indian family recipe from one cooking context (e.g., gas stove / earthen pot) to another (e.g., induction / Instant Pot) while preserving the original sensory cues.
+
+Return ONLY valid JSON matching this exact structure:
+{
+  "adaptation_instructions": string,
+  "preserved_sensory_cues": [string]
+}
+
+RULES:
+1. Preserve all original sensory cues (aroma, colour, consistency, texture) verbatim.
+2. Keep the adaptation practical and concise. Never alter or overwrite the original recipe."""
+
+
+class MissingMemoryAnalyzer(Protocol):
+    def analyze_recipe(
+        self,
+        *,
+        recipe_context: str,
+        existing_questions: list[str],
+    ) -> BedrockMissingMemoryResult: ...
+
+
+class RecipeDebuggerAI(Protocol):
+    def debug_attempt(
+        self,
+        *,
+        recipe_evidence_context: str,
+        attempt_context: str,
+    ) -> BedrockDebugResult: ...
+
+
+class Boto3MissingMemoryAnalyzer(_Boto3BedrockClientBase):
+    """Amazon Bedrock Runtime adapter for Missing Memory Detector."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        bedrock_client: Any | None = None,
+    ) -> None:
+        super().__init__(
+            settings=settings,
+            bedrock_client=bedrock_client,
+            feature_label="Amazon Bedrock Missing Memory Detector",
+        )
+
+    def analyze_recipe(
+        self,
+        *,
+        recipe_context: str,
+        existing_questions: list[str],
+    ) -> BedrockMissingMemoryResult:
+        existing_block = (
+            "\n".join(f"- {q}" for q in existing_questions)
+            if existing_questions
+            else "(None)"
+        )
+        user_prompt = (
+            f"Recipe & Captured Knowledge:\n{recipe_context}\n\n"
+            f"Existing Questions (DO NOT REPEAT):\n{existing_block}"
+        )
+        validated = self._invoke_converse_json(
+            system_prompt=_MISSING_MEMORY_SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": [{"text": user_prompt}]}],
+            schema_cls=MissingMemoryAnalysisPayload,
+            max_tokens=1800,
+        )
+        return BedrockMissingMemoryResult(model_id=self._model_id, payload=validated)
+
+
+class Boto3RecipeDebugger(_Boto3BedrockClientBase):
+    """Amazon Bedrock Runtime adapter for Recipe Debugger."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        bedrock_client: Any | None = None,
+    ) -> None:
+        super().__init__(
+            settings=settings,
+            bedrock_client=bedrock_client,
+            feature_label="Amazon Bedrock Recipe Debugger",
+        )
+
+    def debug_attempt(
+        self,
+        *,
+        recipe_evidence_context: str,
+        attempt_context: str,
+    ) -> BedrockDebugResult:
+        user_prompt = (
+            f"Original Family Recipe & Evidence:\n{recipe_evidence_context}\n\n"
+            f"Cook-Back Attempt:\n{attempt_context}"
+        )
+        validated = self._invoke_converse_json(
+            system_prompt=_RECIPE_DEBUGGER_SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": [{"text": user_prompt}]}],
+            schema_cls=RecipeDebugModelPayload,
+            max_tokens=2048,
+        )
+        return BedrockDebugResult(model_id=self._model_id, payload=validated)
+
+
+class Boto3AdaptationGenerator(_Boto3BedrockClientBase):
+    """Amazon Bedrock Runtime adapter for unverified context adaptations."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        bedrock_client: Any | None = None,
+    ) -> None:
+        super().__init__(
+            settings=settings,
+            bedrock_client=bedrock_client,
+            feature_label="Amazon Bedrock Context Adaptation",
+        )
+
+    def generate_adaptation(
+        self,
+        *,
+        recipe_context: str,
+        source_context: str,
+        target_context: str,
+    ) -> BedrockAdaptationResult:
+        user_prompt = (
+            f"Original Recipe:\n{recipe_context}\n\n"
+            f"Source Context: {source_context}\n"
+            f"Target Context: {target_context}"
+        )
+        validated = self._invoke_converse_json(
+            system_prompt=_ADAPTATION_SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": [{"text": user_prompt}]}],
+            schema_cls=AdaptationModelPayload,
+            max_tokens=1500,
+        )
+        return BedrockAdaptationResult(model_id=self._model_id, payload=validated)
