@@ -5,7 +5,6 @@ import {
   ArrowRight,
   Clock,
   Globe,
-  Info,
   Loader2,
   MessageCircleHeart,
   RefreshCw,
@@ -252,19 +251,6 @@ export function AskDadiPage() {
           ) : null
         }
       />
-
-      <div
-        role="note"
-        className="flex items-start gap-3 rounded-2xl border border-sand/60 bg-paper px-4 py-3.5 text-sm text-espresso shadow-sm"
-      >
-        <Info className="mt-0.5 h-4 w-4 shrink-0 text-terracotta" />
-        <p className="leading-relaxed">
-          <span className="font-semibold">AI-Powered Family Recipe Assistant:</span> Ask Dadi
-          reads only <code>APPROVED</code> and <code>PUBLISHED</code> recipes from your own family
-          space and answers warmly without inventing missing ingredients, measurements, or
-          memories. Unpublished drafts stay private.
-        </p>
-      </div>
 
       {contextError ? (
         <div

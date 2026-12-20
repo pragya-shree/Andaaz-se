@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Copy,
   Crown,
-  Info,
   KeyRound,
   Link2,
   Loader2,
@@ -39,7 +38,6 @@ import {
   ApiFamilyMembership,
   ApiInvitation,
   ApiInvitationCreated,
-  ApiUser,
   InvitationStatus,
 } from '@/types/api';
 
@@ -71,7 +69,6 @@ function getInvitationBadgeClasses(status: InvitationStatus): string {
 }
 
 export function FamilyCirclePage() {
-  const [currentUser, setCurrentUser] = useState<ApiUser | null>(null);
   const [families, setFamilies] = useState<ApiFamily[]>([]);
   const [selectedFamilyId, setSelectedFamilyId] = useState<string | null>(null);
   const [members, setMembers] = useState<ApiFamilyMemberDetail[]>([]);
@@ -116,8 +113,7 @@ export function FamilyCirclePage() {
       setLoadError(null);
 
       try {
-        await withDevSession(async (session) => {
-          setCurrentUser(session.user);
+        await withDevSession(async () => {
           const userFamilies = await listFamilies();
           setFamilies(userFamilies);
 
@@ -383,26 +379,6 @@ export function FamilyCirclePage() {
           </div>
         }
       />
-
-      {/* Development Auth Notice */}
-      <div
-        role="note"
-        className="flex items-start gap-3 rounded-2xl border border-sand/60 bg-paper px-4 py-3.5 text-sm text-espresso shadow-sm"
-      >
-        <Info className="mt-0.5 h-4 w-4 shrink-0 text-terracotta" />
-        <p className="leading-relaxed">
-          <span className="font-semibold">Connected to Local Backend API:</span>{' '}
-          {currentUser ? (
-            <>
-              Signed in via local development bootstrap as{' '}
-              <strong className="text-espresso">{currentUser.name}</strong> ({currentUser.email}
-              ).
-            </>
-          ) : (
-            'Using local development authentication bootstrap prior to Amazon Cognito integration.'
-          )}
-        </p>
-      </div>
 
       {/* Loading State */}
       {loading ? (

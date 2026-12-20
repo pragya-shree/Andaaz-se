@@ -3,7 +3,6 @@ import { Link, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
   CheckCircle2,
-  Info,
   KeyRound,
   Loader2,
   LogOut,
@@ -264,24 +263,6 @@ export function ProfileSettingsPage() {
           </Button>
         }
       />
-
-      <div
-        role="note"
-        className="flex items-start gap-3 rounded-2xl border border-sand/60 bg-paper px-4 py-3.5 text-sm text-espresso shadow-sm"
-      >
-        <Info className="mt-0.5 h-4 w-4 shrink-0 text-terracotta" />
-        <p className="leading-relaxed">
-          <span className="font-semibold">
-            {authModeLabel === 'cognito'
-              ? 'Amazon Cognito Session:'
-              : authModeLabel === 'local'
-                ? 'Email & Password Session:'
-                : 'Local Dev Session:'}
-          </span>{' '}
-          Your display name and preferred language are loaded from and saved to the FastAPI backend.
-          Email address and membership roles remain protected.
-        </p>
-      </div>
 
       {loadingProfile ? (
         <Card className="flex items-center justify-center gap-3 py-14 text-sm text-espresso">

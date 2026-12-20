@@ -214,7 +214,7 @@ describe('Local email/password JWT frontend auth integration', () => {
     await user.click(screen.getAllByRole('button', { name: 'Sign In' })[1]);
 
     await waitFor(() => {
-      expect(screen.getByText('Email & Password Session:')).toBeInTheDocument();
+      expect(screen.getByLabelText('Current password')).toBeInTheDocument();
     });
 
     await user.type(screen.getByLabelText('Current password'), 'StrongPassword!123');
