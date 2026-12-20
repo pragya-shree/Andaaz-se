@@ -44,7 +44,22 @@ interface ChatMessage {
 function formatAssistantError(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 503) {
-      return 'Amazon Bedrock is not configured or temporarily unavailable on the backend (requires BEDROCK_MODEL_ID and AWS credentials).';
+      return (
+        err.detail ||
+        'Ask Dadi is not configured or temporarily unavailable right now. Please try again shortly.'
+      );
+    }
+    if (err.status === 429) {
+      return (
+        err.detail ||
+        'Ask Dadi has reached its usage limit for now. Please wait a little while and try again.'
+      );
+    }
+    if (err.status === 504) {
+      return (
+        err.detail ||
+        'Ask Dadi took too long to answer just now. Please try asking your question again.'
+      );
     }
     if (err.status === 401) {
       return 'Your session expired. Please sign in again to continue asking Dadi.';
@@ -244,10 +259,10 @@ export function AskDadiPage() {
       >
         <Info className="mt-0.5 h-4 w-4 shrink-0 text-terracotta" />
         <p className="leading-relaxed">
-          <span className="font-semibold">Grounded Family Cookbook Assistant:</span> Ask Dadi
-          retrieves only <code>APPROVED</code> and <code>PUBLISHED</code> recipes from your own
-          family space and answers via Amazon Bedrock without inventing missing ingredients,
-          temperatures, or memories. Unpublished drafts remain private.
+          <span className="font-semibold">AI-Powered Family Recipe Assistant:</span> Ask Dadi
+          reads only <code>APPROVED</code> and <code>PUBLISHED</code> recipes from your own family
+          space and answers warmly without inventing missing ingredients, measurements, or
+          memories. Unpublished drafts stay private.
         </p>
       </div>
 

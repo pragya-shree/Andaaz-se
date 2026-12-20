@@ -6,7 +6,7 @@ import { RecipeDetailsPage } from '@/pages/RecipeDetailsPage';
 import * as devAuth from '@/services/devAuth';
 import * as recipeService from '@/services/recipeService';
 import * as uspService from '@/services/uspService';
-import { ApiRecipe } from '@/types/api';
+import { ApiFamily, ApiRecipe, ApiUser } from '@/types/api';
 
 vi.mock('@/services/recipeService', () => ({
   getRecipe: vi.fn(),
@@ -72,10 +72,29 @@ const MOCK_RECIPE: ApiRecipe = {
   ],
 };
 
+const MOCK_SESSION_USER: ApiUser = {
+  user_id: 'user-dadi',
+  name: 'Kamla Dadi',
+  email: 'kamla.dadi@example.com',
+  preferred_language: 'Hinglish',
+  created_at: '2026-12-19T00:00:00Z',
+  updated_at: '2026-12-19T00:00:00Z',
+};
+
+const MOCK_SESSION_FAMILY: ApiFamily = {
+  family_id: 'fam-1',
+  family_name: 'Mehta Parivaar Kitchen',
+  require_owner_approval: true,
+  owner_id: 'user-dadi',
+  created_at: '2026-12-19T00:00:00Z',
+};
+
 describe('Three USP Workflows in RecipeDetailsPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.spyOn(devAuth, 'withDevSession').mockImplementation((fn) => fn());
+    vi.spyOn(devAuth, 'withDevSession').mockImplementation((fn) =>
+      fn({ user: MOCK_SESSION_USER, families: [MOCK_SESSION_FAMILY] })
+    );
     vi.mocked(recipeService.getRecipe).mockResolvedValue(MOCK_RECIPE);
     vi.mocked(uspService.listRecipeCalibrations).mockResolvedValue([
       {

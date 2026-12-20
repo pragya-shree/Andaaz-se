@@ -205,10 +205,10 @@ describe('AskDadiPage', () => {
     ).toBeInTheDocument();
   });
 
-  it('handles Bedrock 503 error and supports retry cleanly', async () => {
+  it('handles 503 error and supports retry cleanly', async () => {
     const user = userEvent.setup();
     vi.mocked(assistantService.askDadiQuestion)
-      .mockRejectedValueOnce(new ApiError('Bedrock unavailable', 503))
+      .mockRejectedValueOnce(new ApiError('Ask Dadi is temporarily unavailable.', 503))
       .mockResolvedValueOnce({
         answer: 'Dadi uses andaaz se namak in Kali Dal.',
         grounded: true,
@@ -226,7 +226,8 @@ describe('AskDadiPage', () => {
           },
         ],
         source_excerpts: [],
-        model_id: 'anthropic.claude-3-5-sonnet-20241022-v2:0',
+        model_id: 'gemini-3.8-flash',
+        provider: 'strands-gemini',
       });
 
     render(
@@ -240,7 +241,7 @@ describe('AskDadiPage', () => {
     await user.click(screen.getByRole('button', { name: /^ask$/i }));
 
     expect(
-      await screen.findByText(/amazon bedrock is not configured or temporarily unavailable/i)
+      await screen.findByText(/ask dadi is temporarily unavailable/i)
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /retry/i }));
@@ -249,5 +250,32 @@ describe('AskDadiPage', () => {
       expect(screen.getByText('Dadi uses andaaz se namak in Kali Dal.')).toBeInTheDocument();
     });
     expect(assistantService.askDadiQuestion).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows friendly messages for quota (429) and timeout (504) errors', async () => {
+    const user = userEvent.setup();
+    vi.mocked(assistantService.askDadiQuestion)
+      .mockRejectedValueOnce(new ApiError('', 429))
+      .mockRejectedValueOnce(new ApiError('', 504));
+
+    render(
+      <MemoryRouter>
+        <AskDadiPage />
+      </MemoryRouter>
+    );
+
+    const input = await screen.findByLabelText(/ask dadi a question/i);
+    await user.type(input, 'How much salt in Kali Dal?');
+    await user.click(screen.getByRole('button', { name: /^ask$/i }));
+
+    expect(
+      await screen.findByText(/ask dadi has reached its usage limit/i)
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /retry/i }));
+
+    expect(
+      await screen.findByText(/ask dadi took too long to answer/i)
+    ).toBeInTheDocument();
   });
 });

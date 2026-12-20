@@ -122,6 +122,12 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         elif settings.transcribe_is_configured and settings.bedrock_is_configured:
             ai_provider = "aws"
 
+        assistant_provider: str | None = None
+        if settings.strands_is_configured:
+            assistant_provider = "strands-gemini"
+        elif not settings.strands_enabled and settings.bedrock_is_configured:
+            assistant_provider = "bedrock"
+
         return HealthResponse(
             status="healthy",
             service=settings.app_name,
@@ -129,6 +135,8 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             aws_mode=settings.aws_mode,
             ai_extraction_enabled=settings.ai_extraction_enabled,
             ai_provider=ai_provider,
+            strands_enabled=settings.strands_enabled,
+            assistant_provider=assistant_provider,
         )
 
     @application.get(

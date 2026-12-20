@@ -59,7 +59,7 @@ class AskDadiSourceExcerpt(BaseModel):
 
 
 class AskDadiModelPayload(BaseModel):
-    """Strict structured JSON output expected from Amazon Bedrock for Ask Dadi."""
+    """Strict structured output expected from the Ask Dadi model provider."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -84,3 +84,4 @@ class AskDadiResponse(BaseModel):
     referenced_recipes: list[AskDadiRecipeRef] = Field(default_factory=list)
     source_excerpts: list[AskDadiSourceExcerpt] = Field(default_factory=list)
     model_id: str | None = None
+    provider: str | None = None

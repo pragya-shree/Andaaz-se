@@ -60,13 +60,18 @@ class Settings(BaseSettings):
     lambda_webhook_secret: str | None = None
     dynamodb_table_prefix: str = "andaaz_se_"
 
-    # Google Gemini Developer API (optional free-tier audio recipe extraction; defaults OFF)
+    # Google Gemini Developer API (optional free-tier audio recipe extraction & Strands Ask Dadi; defaults OFF)
     gemini_enabled: bool = False
     gemini_api_key: str | None = None
     gemini_model_id: str = "gemini-3.8-flash"
     gemini_timeout_seconds: float = Field(default=90.0, ge=5.0, le=180.0)
     gemini_retry_backoff_seconds: float = Field(default=1.5, ge=0.0, le=10.0)
     gemini_max_audio_size_bytes: int = 15_728_640  # 15 MiB inline audio upload cap
+
+    # AWS Strands Agents (open-source Python SDK; uses existing Gemini config with no AWS cloud services)
+    strands_enabled: bool = False
+    strands_timeout_seconds: float = Field(default=30.0, ge=5.0, le=120.0)
+    strands_max_output_tokens: int = Field(default=1500, ge=256, le=4096)
 
     # Rate limiting & daily per-user AI cost safeguards
     rate_limit_enabled: bool = True
@@ -160,6 +165,11 @@ class Settings(BaseSettings):
             and self.gemini_model_id.strip()
             and not is_deprecated_gemini_model(self.gemini_model_id)
         )
+
+    @property
+    def strands_is_configured(self) -> bool:
+        """Return True when Strands Agents Ask Dadi is enabled and existing Gemini config is ready."""
+        return bool(self.strands_enabled and self.gemini_is_configured)
 
     @property
     def ai_extraction_enabled(self) -> bool:
@@ -274,6 +284,11 @@ def validate_production_settings(settings: Settings) -> None:
             errors.append(
                 f"GEMINI_MODEL_ID '{settings.gemini_model_id}' is deprecated; use a current audio-capable model such as 'gemini-3.8-flash'."
             )
+
+    if settings.strands_enabled and not settings.gemini_enabled:
+        errors.append(
+            "GEMINI_ENABLED must be true with a valid GEMINI_API_KEY and GEMINI_MODEL_ID when STRANDS_ENABLED=true."
+        )
 
     if errors:
         raise RuntimeError(

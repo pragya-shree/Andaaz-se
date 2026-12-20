@@ -211,6 +211,7 @@ export interface AskDadiResponse {
   referenced_recipes: AskDadiRecipeRef[];
   source_excerpts: AskDadiSourceExcerpt[];
   model_id: string | null;
+  provider?: string | null;
 }
 
 export type ExtractionStatus = 'PENDING' | 'IN_PROGRESS' | 'COMPLETED' | 'FAILED';
@@ -290,6 +291,7 @@ export interface AskDadiResponse {
   referenced_recipes: AskDadiRecipeRef[];
   source_excerpts: AskDadiSourceExcerpt[];
   model_id: string | null;
+  provider?: string | null;
 }
 
 export interface ApiIngredientInput {
